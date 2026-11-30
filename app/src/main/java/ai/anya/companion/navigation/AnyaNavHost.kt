@@ -90,6 +90,8 @@ private val PageSlide = tween<IntOffset>(durationMillis = 280, easing = FastOutS
 @Composable
 fun AnyaNavHost(
     initialPairUri: String? = null,
+    notificationChat: Pair<String, String?>? = null,
+    onChatConsumed: () -> Unit = {},
     openAbout: Boolean = false,
     onOpenAboutConsumed: () -> Unit = {},
     rootViewModel: RootViewModel = hiltViewModel(),
@@ -293,6 +295,12 @@ fun AnyaNavHost(
             }
         }
 
+        LaunchedEffect(notificationChat, rootState.hasCredential) {
+            val (sessionId, messageId) = notificationChat ?: return@LaunchedEffect
+            if (!rootState.hasCredential) return@LaunchedEffect
+            navController.navigate(Routes.chat(sessionId, messageId)) { launchSingleTop = true }
+            onChatConsumed()
+        }
         LaunchedEffect(openAbout, rootState.hasCredential) {
             if (!openAbout || !rootState.hasCredential) return@LaunchedEffect
             val current = navController.currentDestination?.route

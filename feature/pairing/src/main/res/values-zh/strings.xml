@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="pairing_permission_settings">打开权限设置</string>
     <string name="pairing_title">连接 Anya</string>
     <string name="pairing_title_add">添加主机</string>
     <string name="pairing_title_repair">重新配对</string>
-    <string name="pairing_subtitle">在桌面工作台打开「连接手机」，扫描二维码即可连接。连接前可为这台主机命名。</string>
+    <string name="pairing_subtitle">在 Anya 桌面端打开「连接手机」，即可看到配对二维码。</string>
+    <string name="pairing_confirm">确认主机</string>
     <string name="pairing_top_subtitle">扫码或手动填写配对信息</string>
     <string name="pairing_scan">扫描二维码</string>
     <string name="pairing_link">链接配对</string>

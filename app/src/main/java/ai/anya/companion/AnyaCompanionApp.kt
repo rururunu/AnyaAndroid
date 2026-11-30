@@ -11,6 +11,7 @@ import timber.log.Timber
 
 @HiltAndroidApp
 class AnyaCompanionApp : Application() {
+    @Inject lateinit var widgetUpdates: ai.anya.companion.widget.WidgetUpdates
     @Inject
     lateinit var notifier: CompanionNotifier
 
@@ -27,6 +28,7 @@ class AnyaCompanionApp : Application() {
             Timber.plant(Timber.DebugTree())
         }
         notifier.start(this)
+        widgetUpdates.refresh()
         updateMonitor.start()
     }
 }

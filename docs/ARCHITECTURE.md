@@ -13,7 +13,7 @@ reconnects.
 | ------------- | ---------------------------------------------------------------------------- |
 | **Product**   | Anya Companion — remote console for [desktop Anya](https://github.com/rururunu/Anya) |
 | **Repo**      | [rururunu/AnyaAndroid](https://github.com/rururunu/AnyaAndroid)              |
-| **Version**   | v0.3.0                                                                       |
+| **Version**   | v0.3.4                                                                       |
 | **Runtime**   | Android 8.0+ (minSdk 26, compile/target 36)                                  |
 | **UI**        | Jetpack Compose · Hilt · Navigation                                          |
 | **Transport** | OkHttp WebSocket → desktop `/remote/v1`                                      |
@@ -66,6 +66,7 @@ PC. There is one Agent, one approval latch, two screens.
 | Surface | Desktop owns | Phone sends / receives |
 | ------- | ------------ | ---------------------- |
 | **Ask** | Unbound sessions in ChatService / SQLite | `session.list` + snapshot events. **+** creates a session on the PC. Plugin sessions (`plugin:`) and sub-agent sessions (`-sub-` in the id) are hidden. A **Pending approval** badge means AgentRunner is already blocked. |
+| **Scheduled** | Chats created by desktop schedules | Listed in a dedicated home tab. Tap a chat to read the replies. |
 | **Workspace** | Project folders on disk | Same sessions, grouped by workspace. Catalog via `workspace.snapshot` / `workspace.files` / `skills.list` / `mcp.list`. |
 | **Chat** | AgentRunner, tools, model keys | `chat.send` / `chat.cancel` / `session.compose.*`. Tokens arrive as `event` deltas — the typing is the computer generating. |
 | **ask_user** | Pauses the in-flight run | Same card on both screens. `ask.respond` resumes AgentRunner. |
@@ -234,10 +235,10 @@ JSON frames, tagged `type`. Protocol version **1**.
 | `type`                   | Role                                              |
 | ------------------------ | ------------------------------------------------- |
 | `session.list`           | Session catalog. The Ask / Workspace lists drop ids prefixed `plugin:` and ids containing `-sub-`. |
-| `delivery.list`          | Page file and URL offers after the cursor stored for this device id (`after`). Older desktops return `unsupported method: delivery.list`; the phone then stops polling that RPC. |
+| `delivery.list`          | Page file offers, URL offers, and completion notices after the cursor stored for this device id (`after`). Older desktops return `unsupported method: delivery.list`; the phone then stops polling that RPC. |
 | `session.history`        | Page through history; `detail=light` omits execution details and `beforeMessageId` pages backward |
-| `session.messageDetail`  | Fetch reasoning, tools, and work timeline for expanded messages |
-| `session.readCodePreview` | Fetch the current code file by successful read activity ID; keep the captured snapshot if it changed (new desktop RPC) |
+| `session.messageDetail` | Desktop RPC for message details. Mobile chat hides reasoning, tool activity, and execution timelines. |
+| `session.readCodePreview` | Desktop RPC for comparing a captured code snapshot with the current file. |
 | `session.staged.get/push/remove/guide/pop/clear` | Manage the staged message queue during a run |
 | `context.usage`         | Context usage for the session and draft |
 | `session.delete`         | Delete a session                                  |
@@ -269,7 +270,9 @@ On connection, the phone requests `models.list` and caches its catalog and compo
 
 The same connect also starts `delivery.list`. The cursor (`next`) is stored on the phone under that credential's device id. Each page is merged by offer id: a file already saved on the phone keeps its local path, and a viewed link stays viewed. Live `file.offer` / `url.offer` events still upsert a card and wake another sync. Foregrounding the app does the same wake-up.
 
-The phone labels the permission scopes **Read-only / Workspace-write / Full-access**. They retain the wire values `ask` / `auto` / `alwaysAllow`; selecting Full-access requires confirmation. A code-read card first shows the captured tool result, then requests the current file by activity ID. If the content changed, it keeps and labels the captured snapshot.
+The desktop routes results to the phone that sent the request. A `delivery.ready` event wakes the delivery sync. Each `completion` entry carries the `sessionId` and `messageId` used to open the reply from its Android notification.
+
+The phone labels the permission scopes **Read-only / Workspace-write / Full-access**. They retain the wire values `ask` / `auto` / `alwaysAllow`; selecting Full-access requires confirmation.
 
 Desktop implementation: `src-tauri/src/core/remote/` in
 [rururunu/Anya](https://github.com/rururunu/Anya).

@@ -1,8 +1,12 @@
 package ai.anya.companion.core.data.repository
 
+import ai.anya.companion.core.domain.download.PhoneTaskActivity
+import ai.anya.companion.core.domain.download.SessionTaskStatus
+import ai.anya.companion.core.model.session.RemoteTaskStatus
 import ai.anya.companion.core.common.di.ApplicationScope
 import ai.anya.companion.core.common.di.IoDispatcher
 import ai.anya.companion.core.common.result.AnyaError
+import ai.anya.companion.core.common.result.userMessage
 import ai.anya.companion.core.common.result.AnyaResult
 import ai.anya.companion.core.domain.repository.ApprovalRepository
 import ai.anya.companion.core.domain.repository.ConnectionRepository
@@ -12,6 +16,7 @@ import ai.anya.companion.core.domain.repository.WorkspaceRepository
 import ai.anya.companion.core.data.local.AttachCatalogStore
 import ai.anya.companion.core.data.local.ImageGenComposeStore
 import ai.anya.companion.core.data.local.InboxResultStore
+import ai.anya.companion.core.data.local.HistoryPage
 import ai.anya.companion.core.data.local.SessionHistoryStore
 import ai.anya.companion.core.model.inbox.InboxResultKind
 import ai.anya.companion.core.model.inbox.InboxResultRecord
@@ -108,10 +113,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -175,14 +182,22 @@ public class DefaultConnectionRepository @Inject constructor(
     override val pairedDevices: StateFlow<List<DeviceCredential>> = _pairedDevices.asStateFlow()
 
     /** When true, keep trying to stay online whenever a credential exists. */
-    private val wantConnected = MutableStateFlow(true)
+    private val preferences = context.getSharedPreferences("anya_connection", Context.MODE_PRIVATE)
+    private val wantConnected = MutableStateFlow(preferences.getBoolean("connect", true))
+    override val backgroundConnectionRequested: Flow<Boolean> =
+        combine(credentialStore.credentialFlow, wantConnected) { paired, enabled -> paired != null && enabled }
+            .distinctUntilChanged()
+
+    private fun setConnectionDesired(enabled: Boolean) {
+        wantConnected.value = enabled
+        preferences.edit().putBoolean("connect", enabled).apply()
+    }
     private val connectMutex = Mutex()
     private var reconnectJob: Job? = null
     private val lastAttempt = java.util.concurrent.atomic.AtomicReference<DeviceCredential?>(null)
     private val lastGoodEndpoint = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
-    /** Epoch ms of the last server app-level ping (or hello.ok). */
-    /** True after hello.ok in this process. Cold-start failures must not retry forever. */
+    /** The startup cancel action applies only before the first successful hello. */
     private val sessionReachedConnected = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private companion object {
@@ -205,7 +220,6 @@ public class DefaultConnectionRepository @Inject constructor(
                 _credential.value = saved
                 saved?.lastGoodEndpointKey()?.let { lastGoodEndpoint.compareAndSet(null, it) }
                 if (saved == null) {
-                    wantConnected.value = true
                     sessionReachedConnected.set(false)
                     lastGoodEndpoint.set(null)
                     lastAttempt.set(null)
@@ -286,7 +300,7 @@ public class DefaultConnectionRepository @Inject constructor(
                     }
                     is ServerMessage.HelloError -> {
                         _connectionState.value = ConnectionState.Error
-                        wantConnected.value = false
+                        setConnectionDesired(false)
                         gateway.disconnect()
                     }
                     else -> Unit
@@ -394,7 +408,7 @@ public class DefaultConnectionRepository @Inject constructor(
         lastAttempt.set(null)
         reconnectJob?.cancel()
         gateway.disconnect()
-        wantConnected.value = true
+        setConnectionDesired(true)
         credentialStore.upsert(credential, makeActive = true)
         _credential.value = credential
         _pairedDevices.update { list ->
@@ -410,7 +424,7 @@ public class DefaultConnectionRepository @Inject constructor(
         if (target.rosterKey() == _credential.value?.rosterKey()) {
             return connect()
         }
-        wantConnected.value = true
+        setConnectionDesired(true)
         sessionReachedConnected.set(false)
         lastGoodEndpoint.set(target.lastGoodEndpointKey())
         lastAttempt.set(null)
@@ -452,10 +466,10 @@ public class DefaultConnectionRepository @Inject constructor(
         val next = _pairedDevices.value.maxByOrNull { it.pairedAtEpochMs }
         _credential.value = next
         if (next == null) {
-            wantConnected.value = true
+            setConnectionDesired(true)
             _connectionState.value = ConnectionState.Disconnected
         } else {
-            wantConnected.value = true
+            setConnectionDesired(true)
             _connectionState.value = ConnectionState.Connecting
             ensureConnected(next)
         }
@@ -464,13 +478,13 @@ public class DefaultConnectionRepository @Inject constructor(
     override suspend fun connect(): AnyaResult<Unit> {
         val credential = _credential.value
             ?: return AnyaResult.Failure(AnyaError.NotPaired())
-        wantConnected.value = true
+        setConnectionDesired(true)
         reconnectJob?.cancel()
         return ensureConnected(credential)
     }
 
     override suspend fun disconnect() {
-        wantConnected.value = false
+        setConnectionDesired(false)
         reconnectJob?.cancel()
         gateway.disconnect()
         _connectionState.value = ConnectionState.Disconnected
@@ -497,15 +511,14 @@ public class DefaultConnectionRepository @Inject constructor(
 
     override fun abandonUnreachableBoot() {
         if (sessionReachedConnected.get()) return
+        setConnectionDesired(false)
         reconnectJob?.cancel()
         gateway.disconnect()
         _connectionState.value = ConnectionState.Error
     }
 
     private fun shouldKeepRetrying(): Boolean =
-        wantConnected.value &&
-            _credential.value != null &&
-            sessionReachedConnected.get()
+        wantConnected.value && _credential.value != null
 
     /**
      * Reconnect immediately on real default-network transitions (Wi-Fi ↔ cellular).
@@ -585,6 +598,7 @@ public class DefaultConnectionRepository @Inject constructor(
         }
     }
 
+    @Synchronized
     private fun scheduleReconnect() {
         if (!shouldKeepRetrying()) return
         if (reconnectJob?.isActive == true) return
@@ -605,18 +619,19 @@ public class DefaultConnectionRepository @Inject constructor(
                     2 -> 700L
                     3 -> 1_500L
                     4 -> 3_000L
-                    else -> 8_000L
+                    5 -> 8_000L
+                    6 -> 15_000L
+                    else -> 30_000L
                 }
                 delay(backoffMs)
                 if (!shouldKeepRetrying()) return@launch
                 if (isSocketHealthy()) return@launch
                 if (isHandshakeInProgress()) continue
+                if (_credential.value?.rosterKey() != credential.rosterKey()) continue
                 ensureConnected(credential)
                 if (isSocketHealthy()) return@launch
             }
-            if (!sessionReachedConnected.get() && wantConnected.value) {
-                _connectionState.value = ConnectionState.Error
-            }
+
         }
     }
 
@@ -718,7 +733,12 @@ public class DefaultConnectionRepository @Inject constructor(
                 }
             }
         }
-        _connectionState.value = ConnectionState.Error
+        if (shouldKeepRetrying()) {
+            _connectionState.value = ConnectionState.Reconnecting
+            scheduleReconnect()
+        } else {
+            _connectionState.value = ConnectionState.Error
+        }
         return lastFailure ?: AnyaResult.Failure(AnyaError.Network("Gateway connect failed"))
     }
 
@@ -858,6 +878,7 @@ public class DefaultSessionRepository @Inject constructor(
     private val connectionRepository: ConnectionRepository,
     @ApplicationContext private val context: Context,
     @ApplicationScope private val appScope: CoroutineScope,
+    private val completionNotifier: dagger.Lazy<ai.anya.companion.core.domain.download.CompletionNotifier>,
     private val inboxResultStore: InboxResultStore,
     private val imageGenComposeStore: ImageGenComposeStore,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -906,15 +927,39 @@ public class DefaultSessionRepository @Inject constructor(
     }.stateIn(appScope, SharingStarted.Eagerly, emptyList())
 
     private val messagesBySession = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
-    /**
-     * Set once a paged `session.history` fails. A desktop that does not know the paged frame never
-     * answers it, so this keeps the probe timeout off every later scroll-to-top.
-     */
-    @Volatile
-    private var historyPagingUnavailable: Boolean = false
+    private val taskOwners = context.getSharedPreferences("anya_phone_task_owners", Context.MODE_PRIVATE)
+    @Volatile private var taskOwner = ""
+    @Volatile private var supportsTaskStatus = false
+    private val phoneTasks = PhoneTaskTracker(::saveTaskOwner) { session, message, state, started ->
+        completionNotifier.get().taskActivity(session, message, state, started)
+    }
+    override val activeTaskStatuses: StateFlow<Map<String, SessionTaskStatus>> = phoneTasks.phases
+    override fun taskPhase(sessionId: String): Flow<PhoneTaskActivity?> =
+        activeTaskStatuses.map { it[sessionId]?.state }.distinctUntilChanged()
+    private val phoneSendRequests = java.util.concurrent.ConcurrentHashMap<String, Pair<String, PhoneTaskTracker.Send>>()
+    private var taskAudit: Job? = null
     /** Companion-only shared-file cards; survive desktop history reloads. */
     private val localSharedBySession = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
     private val deliveryWakeup = Channel<Unit>(Channel.CONFLATED)
+    private val scheduledTurns = ScheduledTurnNotifications()
+    private val scheduledReceipts = context.getSharedPreferences("anya_scheduled_notice_receipts", Context.MODE_PRIVATE)
+    private val scheduledNoticeLock = Any()
+
+    private fun notifyScheduled(owner: String, session: String, message: String, preview: String?) {
+        if (owner.isBlank() || session.isBlank() || message.isBlank()) return
+        synchronized(scheduledNoticeLock) {
+            if (owner != historyOwner()) return
+            val key = "${session.length}:$session$message"
+            val receipts = scheduledReceipts.getString(owner, null)?.let {
+                runCatching { json.decodeFromString<List<String>>(it) }.getOrNull()
+            }.orEmpty()
+            if (key in receipts) return
+            val title = _sessions.value.firstOrNull { it.id == session }?.title
+            if (completionNotifier.get().scheduled(session, message, title, preview)) {
+                scheduledReceipts.edit().putString(owner, json.encodeToString((receipts + key).takeLast(512))).apply()
+            }
+        }
+    }
     private val composeBySession = MutableStateFlow<Map<String, SessionCompose>>(emptyMap())
     private val stagedBySession = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     private val stagedFlushing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -930,12 +975,13 @@ public class DefaultSessionRepository @Inject constructor(
     init {
         appScope.launch {
             combine(connectionRepository.connectionState, connectionRepository.credential) { state, credential ->
-                credential?.deviceId?.takeIf { state == ConnectionState.Connected }
-            }.distinctUntilChanged().collectLatest { deviceId ->
-                if (deviceId == null) return@collectLatest
+                credential?.takeIf { state == ConnectionState.Connected }?.let { it.rosterKey() to it.deviceId }
+            }.distinctUntilChanged().collectLatest { paired ->
+                if (paired == null) return@collectLatest
+                val (owner, deviceId) = paired
                 while (isActive) {
                     try {
-                        if (!syncDeliveries(deviceId)) break
+                        if (!syncDeliveries(owner, deviceId)) break
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
@@ -949,16 +995,27 @@ public class DefaultSessionRepository @Inject constructor(
             var seen = false
             var lastId: String? = null
             connectionRepository.credential
-                .map { it?.deviceId }
+                .map { it?.rosterKey() }
                 .distinctUntilChanged()
                 .collect { id ->
-                    if (seen && lastId != id) {
+                    if (seen && lastId != null && lastId != id) {
                         resetLocalProjection()
-                        // Cached history belongs to the previous desktop; drop it with the projection.
-                        sessionHistoryStore.clear()
                     }
-                    _desktopDefaults.value = readDesktopDefaults(id.orEmpty())
-                    _models.value = readCachedModels(id.orEmpty())
+                    if (id != null && _sessions.value.isEmpty()) {
+                        desktopCache.getString("$id.sessionCatalog", null)?.let { raw ->
+                            runCatching {
+                                val catalog = json.parseToJsonElement(raw) as JsonObject
+                                val sessions = json.decodeFromJsonElement<List<ChatSessionSummary>>(catalog.getValue("sessions"))
+                                val workspaces = json.decodeFromJsonElement<List<WorkspaceSummary>>(catalog.getValue("workspaces"))
+                                if (historyOwner() == id) {
+                                    _sessions.compareAndSet(emptyList(), sessions.map { it.copy(runState = AgentRunState.Idle) })
+                                    _workspaces.compareAndSet(emptyList(), workspaces)
+                                }
+                            }.onFailure { Timber.w(it, "Could not restore local session list") }
+                        }
+                    }
+                    _desktopDefaults.value = readDesktopDefaults(currentDeviceId())
+                    _models.value = readCachedModels(currentDeviceId())
                     seen = true
                     lastId = id
                 }
@@ -969,6 +1026,10 @@ public class DefaultSessionRepository @Inject constructor(
                     is ServerMessage.HelloOk -> {
                         // Desktop also pushes session.snapshot after hello; pull explicitly
                         // so a missed event still fills the home list after cold start.
+                        taskOwner = historyOwner()
+                        supportsTaskStatus = message.supportsTaskStatus
+                        phoneTasks.newConnection()
+                        startTaskAudit()
                         appScope.launch {
                             coroutineScope {
                                 launch { refreshSessions() }
@@ -985,10 +1046,30 @@ public class DefaultSessionRepository @Inject constructor(
                 }
             }
         }
+        appScope.launch {
+            gateway.state.collect { socket ->
+                if (socket != GatewaySocketState.Open) phoneTasks.offline()
+            }
+        }
     }
 
-    override fun messages(sessionId: String): Flow<List<ChatMessage>> =
-        combine(messagesBySession, localSharedBySession, inboxResults) { remote, local, inbox ->
+    override fun messages(sessionId: String): Flow<List<ChatMessage>> = channelFlow {
+        launch {
+            val owner = connectionRepository.credential.first { it != null }!!.rosterKey()
+            if (olderCursors.value.containsKey(sessionId)) return@launch
+            val cached = sessionHistoryStore.loadPage(owner, sessionId) ?: return@launch
+            if (owner != historyOwner() || olderCursors.value.containsKey(sessionId)) return@launch
+            messagesBySession.update { map ->
+                if (owner != historyOwner() || olderCursors.value.containsKey(sessionId)) return@update map
+                map + (sessionId to mergeOlderPage(map[sessionId].orEmpty(), cached.messages))
+            }
+            olderCursors.update { cursors ->
+                if (owner != historyOwner() || sessionId in cursors) cursors else cursors +
+                    (sessionId to cached.messages.firstOrNull()?.id?.takeIf { cached.hasMore })
+            }
+        }
+        val sessionRows = messagesBySession.map { it[sessionId].orEmpty() }.distinctUntilChanged()
+        combine(sessionRows, localSharedBySession, inboxResults, olderCursor(sessionId)) { rows, local, inbox, cursor ->
             val cards = local[sessionId].orEmpty().associateBy { it.id }.toMutableMap()
             for (record in inbox) {
                 if (record.syncedDelivery && record.sessionId == sessionId) {
@@ -997,18 +1078,31 @@ public class DefaultSessionRepository @Inject constructor(
                     cards[card.id] = if (previous == null) card else mergeSharedMessagePreserveDownloads(previous, card)
                 }
             }
-            mergeRemoteAndLocal(remote[sessionId].orEmpty(), cards.values.toList())
-        }
+            val firstTime = rows.firstOrNull { it.id == cursor }?.createdAtEpochMs
+            val visibleCards = cards.values.filter { firstTime == null || it.createdAtEpochMs >= firstTime }
+            val merged = mergeRemoteAndLocal(rows, visibleCards)
+            if (sessionId.startsWith("session-task-")) scheduledFileBubbles(merged) else merged
+        }.collect { send(it) }
+    }.conflate()
+
+    private fun historyOwner(): String = connectionRepository.credential.value?.rosterKey().orEmpty()
+    private val olderCursors = MutableStateFlow<Map<String, String?>>(emptyMap())
+    override fun olderCursor(sessionId: String): Flow<String?> = olderCursors.map { it[sessionId] }.distinctUntilChanged()
+
+    private fun setCursor(sessionId: String, page: HistoryPage) {
+        olderCursors.update { it + (sessionId to page.messages.firstOrNull()?.id?.takeIf { page.hasMore }) }
+    }
 
     override fun requestDeliverySync() {
         deliveryWakeup.trySend(Unit)
     }
 
-    private suspend fun syncDeliveries(deviceId: String): Boolean {
-        var after = inboxResultStore.deliveryCursor(deviceId)
-        while (currentDeviceId() == deviceId) {
+    private suspend fun syncDeliveries(owner: String, deviceId: String): Boolean {
+        val legacyCursor = deviceId.takeIf { connectionRepository.pairedDevices.value.count { it.deviceId == deviceId } == 1 }
+        var after = inboxResultStore.deliveryCursor(owner, legacyCursor)
+        while (historyOwner() == owner) {
             val requestId = UUID.randomUUID().toString()
-            val result = gateway.request(ClientMessage.DeliveryList(requestId, after), requestId)
+            val result = gateway.request(ClientMessage.DeliveryList(requestId, after, completions = true), requestId)
             if (result !is AnyaResult.Success) return true
             val rpc = result.data
             if (!rpc.ok) return rpc.error != "unsupported method: delivery.list"
@@ -1017,9 +1111,22 @@ public class DefaultSessionRepository @Inject constructor(
             val items = page["items"] as? JsonArray ?: error("Missing delivery items")
             if (items.isEmpty()) return true
             check(next > after) { "Delivery cursor did not advance" }
-            val records = items.map { item -> decodeDelivery(item as JsonObject, deviceId) }
-            if (currentDeviceId() != deviceId) return true
-            inboxResultStore.saveDeliveryPage(deviceId, next, records)
+            if (historyOwner() != owner) return true
+            val records = items.mapNotNull { item ->
+                val entry = item as JsonObject
+                if (entry.string("kind") != "completion") return@mapNotNull decodeDelivery(entry, deviceId)
+                val data = entry.getValue("data") as JsonObject
+                val session = requireNotNull(data.string("sessionId"))
+                val message = requireNotNull(data.string("messageId"))
+                phoneTasks.end(session, message)
+                if (data.string("requestOrigin") == "scheduled") {
+                    notifyScheduled(owner, session, message, data.string("preview"))
+                } else {
+                    completionNotifier.get().completed(session, message)
+                }
+                null
+            }
+            inboxResultStore.saveDeliveryPage(owner, next, records)
             after = next
             if (page["hasMore"]?.jsonPrimitive?.booleanOrNull != true) return true
         }
@@ -1290,15 +1397,28 @@ public class DefaultSessionRepository @Inject constructor(
         }
     }
 
-    override suspend fun loadHistory(sessionId: String): AnyaResult<List<ChatMessage>> {
-        // Cache-first: show the last known history immediately, then refresh from the desktop.
-        sessionHistoryStore.load(sessionId)?.let { cached ->
-            val runState = _sessions.value.find { it.id == sessionId }?.runState
-            messagesBySession.update { map ->
-                val local = map[sessionId].orEmpty()
-                map + (sessionId to mergeHistory(local, cached, runState))
-            }
+    private val historyLocks = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Mutex>()
+
+    override suspend fun loadHistory(sessionId: String): AnyaResult<List<ChatMessage>> = withContext(ioDispatcher) {
+        val owner = historyOwner()
+        val lock = historyLocks.computeIfAbsent(owner to sessionId) { Mutex() }
+        lock.withLock {
+            if (owner.isEmpty() || owner != historyOwner()) return@withLock AnyaResult.Failure(AnyaError.Network("Desktop disconnected"))
+            val cached = sessionHistoryStore.loadPage(owner, sessionId)
+            requestHistory(owner, sessionId, cached, null, HISTORY_PAGE_SIZE).map { it.messages }
         }
+    }
+
+    private suspend fun requestHistory(
+        owner: String,
+        sessionId: String,
+        cached: HistoryPage?,
+        before: String?,
+        limit: Int,
+        project: Boolean = true,
+    ): AnyaResult<HistoryPage> {
+        val baseline = cached?.messages.orEmpty()
+        val atRequest = messagesBySession.value[sessionId].orEmpty().associateBy { it.id }
         val requestId = UUID.randomUUID().toString()
         val requestStartedAt = System.currentTimeMillis()
         return when (
@@ -1306,9 +1426,14 @@ public class DefaultSessionRepository @Inject constructor(
                 ClientMessage.SessionHistory(
                     requestId = requestId,
                     sessionId = sessionId,
-                    detail = HISTORY_DETAIL_LIGHT,
+                    detail = HISTORY_DETAIL_REPLY,
+                    limit = limit,
+                    beforeMessageId = before,
+                    knownRevisions = baseline.associate { it.id to it.historyRevision.orEmpty() },
+                    includeProgress = true,
                 ),
                 requestId,
+                timeoutMs = 60_000,
             )
         ) {
             is AnyaResult.Failure -> result
@@ -1321,6 +1446,12 @@ public class DefaultSessionRepository @Inject constructor(
                         sessionId = sessionId,
                         payload = rpc.data as? JsonObject,
                         requestStartedAt = requestStartedAt,
+                        atRequest = atRequest,
+                        owner = owner,
+                        cached = cached,
+                        before = before,
+                        limit = limit,
+                        project = project,
                     )
                 }
             }
@@ -1338,53 +1469,95 @@ public class DefaultSessionRepository @Inject constructor(
         sessionId: String,
         payload: JsonObject?,
         requestStartedAt: Long,
-    ): AnyaResult<List<ChatMessage>> = withContext(ioDispatcher) {
-        val messages = payload?.get("messages")?.let { element ->
-            runCatching {
-                json.decodeFromJsonElement<List<ChatMessage>>(element)
-            }.onFailure { error ->
-                Timber.w(error, "session.history decode failed for %s", sessionId)
-            }.getOrNull()
+        atRequest: Map<String, ChatMessage>,
+        owner: String,
+        cached: HistoryPage?,
+        before: String?,
+        limit: Int,
+        project: Boolean,
+    ): AnyaResult<HistoryPage> = withContext(ioDispatcher) {
+        val baseline = cached?.messages.orEmpty()
+        if (owner != historyOwner() || payload?.string("sessionId") != sessionId) {
+            return@withContext AnyaResult.Failure(AnyaError.Protocol("Session changed during history sync"))
         }
-        if (messages != null) {
-            val mergeStartedAt = System.currentTimeMillis()
-            val runState = _sessions.value.find { it.id == sessionId }?.runState
-            messagesBySession.update { map ->
-                val local = map[sessionId].orEmpty()
-                map + (sessionId to mergeHistory(local, messages, runState))
+        val changed: List<ChatMessage>
+        val removed: Set<String>?
+        try {
+            changed = json.decodeFromJsonElement(payload.getValue("messages"))
+            removed = payload["removedIds"]?.let { json.decodeFromJsonElement<Set<String>>(it) }
+        } catch (error: Exception) {
+            return@withContext AnyaResult.Failure(AnyaError.Unknown("Invalid session history", error))
+        }
+        val all = if (removed == null) changed else applyHistoryDelta(baseline, changed, removed)
+        val ids = payload["pageIds"] as? JsonArray
+        val ordered = if (ids == null) all else {
+            val byId = all.associateBy { it.id }
+            ids.map { byId[it.jsonPrimitive.content] ?: return@withContext AnyaResult.Failure(AnyaError.Protocol("Incomplete history page")) }
+        }
+        // Older desktops ignore the cursor and return the complete transcript.
+        val window = if (before != null && ordered.any { it.id == before }) ordered.takeWhile { it.id != before } else ordered
+        val includesProgress = payload["includesProgress"]?.jsonPrimitive?.booleanOrNull == true
+        val localRows = messagesBySession.value[sessionId].orEmpty().associateBy { it.id }
+        val page = HistoryPage(window.takeLast(limit).map { row ->
+            val local = localRows[row.id] ?: return@map row
+            if (local.streamAttempt != (atRequest[row.id]?.streamAttempt ?: 0) &&
+                (row.status == MessageStatus.Pending || row.status == MessageStatus.Streaming)
+            ) return@map local.copy(historyRevision = null)
+            mergePublicProgress(row, local, atRequest[row.id], includesProgress)
+        }, window.size > limit || payload["hasMore"]?.jsonPrimitive?.booleanOrNull == true)
+        if (before != null && page.messages.firstOrNull()?.id == before) return@withContext AnyaResult.Failure(AnyaError.Protocol("Invalid history cursor"))
+        if (page.hasMore && page.messages.isEmpty()) return@withContext AnyaResult.Failure(AnyaError.Protocol("Empty history page"))
+        if (owner != historyOwner()) return@withContext AnyaResult.Failure(AnyaError.Protocol("Desktop changed"))
+        if (page != cached) {
+            try {
+                sessionHistoryStore.savePage(owner, sessionId, before, page)
+            } catch (error: java.io.IOException) {
+                return@withContext AnyaResult.Failure(AnyaError.Unknown("Could not save chat history", error))
             }
-            hydrateSharedCardsFromHistory(sessionId, messages)
-            payload["checkpoints"]?.let { element ->
-                runCatching { json.decodeFromJsonElement<List<SessionCheckpoint>>(element) }
-                    .getOrNull()
-                    ?.let { list -> checkpointsBySession.update { it + (sessionId to list) } }
+        }
+        if (!project) return@withContext AnyaResult.Success(page)
+        val mergeStartedAt = System.currentTimeMillis()
+        val runState = _sessions.value.find { it.id == sessionId }?.runState
+        val previousCursor = olderCursors.value[sessionId]
+        val expanded = before == null && cached != null && previousCursor != cached.messages.firstOrNull()?.id
+        var keptPrefix = false
+        messagesBySession.update { map ->
+            val local = map[sessionId].orEmpty()
+            val boundary = before ?: page.messages.firstOrNull()?.id
+            val index = local.indexOfFirst { it.id == boundary }
+            val rows = when {
+                before != null && index >= 0 -> page.messages + local.drop(index)
+                before != null -> local
+                expanded && page.hasMore && index > 0 -> local.take(index) + page.messages
+                else -> page.messages
             }
-            payload["messageCacheUsages"]?.let { element ->
-                runCatching { json.decodeFromJsonElement<List<MessageCacheUsage>>(element) }
-                    .getOrNull()
-                    ?.let { list ->
-                        cacheUsageBySession.update { map ->
-                            map + (sessionId to list.associateBy { it.messageId })
-                        }
+            keptPrefix = before == null && expanded && page.hasMore && index > 0
+            map + (sessionId to mergeHistory(local, rows.distinctBy { it.id }, runState, atRequest, includesProgress))
+        }
+        if (!keptPrefix) setCursor(sessionId, page)
+        hydrateSharedCardsFromHistory(sessionId, changed)
+        payload["checkpoints"]?.let { element ->
+            runCatching { json.decodeFromJsonElement<List<SessionCheckpoint>>(element) }
+                .getOrNull()
+                ?.let { list -> checkpointsBySession.update { it + (sessionId to list) } }
+        }
+        payload["messageCacheUsages"]?.let { element ->
+            runCatching { json.decodeFromJsonElement<List<MessageCacheUsage>>(element) }
+                .getOrNull()
+                ?.let { list ->
+                    cacheUsageBySession.update { map ->
+                        map + (sessionId to list.associateBy { it.messageId })
                     }
-            }
-            // Only settled messages are worth caching: a snapshot taken mid-stream would come
-            // back on the next cold start as a reply that never finishes.
-            sessionHistoryStore.save(
-                sessionId,
-                messagesBySession.value[sessionId].orEmpty().filterNot {
-                    it.status == MessageStatus.Streaming || it.status == MessageStatus.Pending
-                },
-            )
-            Timber.d(
-                "session.history %s: %d messages, rpc %d ms, decode+merge %d ms",
-                sessionId,
-                messages.size,
-                mergeStartedAt - requestStartedAt,
-                System.currentTimeMillis() - mergeStartedAt,
-            )
+                }
         }
-        AnyaResult.Success(messagesBySession.value[sessionId].orEmpty())
+        Timber.d(
+            "session.history %s: %d messages, rpc %d ms, decode+merge %d ms",
+            sessionId,
+            page.messages.size,
+            mergeStartedAt - requestStartedAt,
+            System.currentTimeMillis() - mergeStartedAt,
+        )
+        AnyaResult.Success(page)
     }
 
     /**
@@ -1397,6 +1570,8 @@ public class DefaultSessionRepository @Inject constructor(
         sessionId: String,
         messageIds: List<String>,
     ): AnyaResult<List<ChatMessage>> {
+        val owner = historyOwner()
+        val revisions = messagesBySession.value[sessionId].orEmpty().associate { it.id to it.historyRevision }
         val requestId = UUID.randomUUID().toString()
         return when (
             val result = gateway.request(
@@ -1423,14 +1598,14 @@ public class DefaultSessionRepository @Inject constructor(
                                 .getOrNull()
                         }
                     }.orEmpty()
-                    if (detailed.isNotEmpty()) {
-                        val byId = detailed.associateBy { it.id }
+                    if (detailed.isNotEmpty() && owner == historyOwner()) {
+                        val byId = detailed.associate { it.id to it.copy(historyRevision = revisions[it.id]) }
                         messagesBySession.update { map ->
                             val local = map[sessionId].orEmpty()
-                            map + (sessionId to local.map { message -> byId[message.id] ?: message })
+                            map + (sessionId to local.map { message -> byId[message.id]?.takeIf { it.historyRevision == message.historyRevision } ?: message })
                         }
                         // Keep the expanded detail across later light refreshes and cold starts.
-                        sessionHistoryStore.saveDetail(sessionId, detailed)
+                        sessionHistoryStore.saveDetail(owner, sessionId, byId.values.toList())
                     }
                     AnyaResult.Success(detailed)
                 }
@@ -1452,78 +1627,31 @@ public class DefaultSessionRepository @Inject constructor(
         }
     }
 
-    /**
-     * Pulls the page of history that precedes [beforeMessageId].
-     *
-     * The extra request fields are a client-side extension: a desktop that predates paging ignores
-     * them and answers with the whole session. Only a paged reply carries `hasMore`, so its absence
-     * flips [historyPagingUnavailable] and paging stays off for the rest of the process.
-     */
     override suspend fun loadOlderHistory(
         sessionId: String,
         beforeMessageId: String,
         limit: Int,
-    ): AnyaResult<Boolean>? {
-        if (historyPagingUnavailable) return null
-        val requestId = UUID.randomUUID().toString()
-        return when (
-            val result = gateway.request(
-                ClientMessage.SessionHistory(
-                    requestId = requestId,
-                    sessionId = sessionId,
-                    limit = limit,
-                    beforeMessageId = beforeMessageId,
-                ),
-                requestId,
-            )
-        ) {
-            is AnyaResult.Failure -> {
-                historyPagingUnavailable = true
-                Timber.i("session.history paging failed; falling back to full loads")
-                null
+    ): AnyaResult<Boolean> = withContext(ioDispatcher) {
+        val owner = historyOwner()
+        historyLocks.computeIfAbsent(owner to sessionId) { Mutex() }.withLock {
+            if (olderCursors.value[sessionId] != beforeMessageId) {
+                return@withLock AnyaResult.Success(olderCursors.value[sessionId] != null)
             }
-            is AnyaResult.Success -> {
-                val rpc = result.data
-                val payload = rpc.data as? JsonObject
-                if (!rpc.ok || payload?.get("hasMore") == null) {
-                    historyPagingUnavailable = true
-                    Timber.i("session.history paging unsupported; falling back to full loads")
-                    null
-                } else {
-                    val page = withContext(ioDispatcher) {
-                        payload["messages"]?.let { element ->
-                            runCatching { json.decodeFromJsonElement<List<ChatMessage>>(element) }
-                                .onFailure { error ->
-                                    Timber.w(error, "session.history page decode failed for %s", sessionId)
-                                }
-                                .getOrNull()
-                        }
-                    }.orEmpty()
-                    applyHistoryPage(sessionId, page)
-                    // `hasMore` is authoritative; the size heuristic only covers a missing flag.
-                    AnyaResult.Success(
-                        payload["hasMore"]?.jsonPrimitive?.booleanOrNull ?: (page.size >= limit),
-                    )
+            val cached = sessionHistoryStore.loadPage(owner, sessionId, beforeMessageId)
+            if (connectionRepository.connectionState.value == ConnectionState.Connected) {
+                val result = requestHistory(owner, sessionId, cached, beforeMessageId, limit)
+                if (result is AnyaResult.Failure && result.error.userMessage == "history cursor no longer exists") {
+                    val head = sessionHistoryStore.loadPage(owner, sessionId)
+                    return@withLock requestHistory(owner, sessionId, head, null, limit).map { it.hasMore }
                 }
+                if (result is AnyaResult.Success || cached == null) return@withLock result.map { it.hasMore }
             }
-        }
-    }
-
-    /** Merges older messages into the projection and refreshes the on-disk cache. */
-    private suspend fun applyHistoryPage(sessionId: String, page: List<ChatMessage>) {
-        if (page.isEmpty()) return
-        withContext(ioDispatcher) {
-            val runState = _sessions.value.find { it.id == sessionId }?.runState
-            messagesBySession.update { map ->
-                val local = map[sessionId].orEmpty()
-                map + (sessionId to mergeHistory(local, page, runState))
+            if (cached == null || historyOwner() != owner) {
+                return@withLock AnyaResult.Failure(AnyaError.Network("Earlier messages are available when the desktop reconnects"))
             }
-            sessionHistoryStore.save(
-                sessionId,
-                messagesBySession.value[sessionId].orEmpty().filterNot {
-                    it.status == MessageStatus.Streaming || it.status == MessageStatus.Pending
-                },
-            )
+            messagesBySession.update { map -> map + (sessionId to mergeOlderPage(map[sessionId].orEmpty(), cached.messages)) }
+            setCursor(sessionId, cached)
+            AnyaResult.Success(cached.hasMore)
         }
     }
 
@@ -1905,11 +2033,6 @@ public class DefaultSessionRepository @Inject constructor(
                 if (!rpc.ok) {
                     AnyaResult.Failure(AnyaError.Network(rpc.error ?: "session.rewind failed"))
                 } else {
-                    // Truncated on the desktop: drop what we have and reload from the gateway.
-                    messagesBySession.update { it - sessionId }
-                    // The cached copy still holds the pre-rewind history; drop it before reloading
-                    // or the cache-first read would put the truncated turns straight back.
-                    sessionHistoryStore.remove(sessionId)
                     when (val reload = loadHistory(sessionId)) {
                         is AnyaResult.Failure -> reload
                         is AnyaResult.Success -> AnyaResult.Success(Unit)
@@ -1920,6 +2043,7 @@ public class DefaultSessionRepository @Inject constructor(
     }
 
     override suspend fun deleteSession(sessionId: String): AnyaResult<Unit> {
+        val owner = historyOwner()
         val requestId = UUID.randomUUID().toString()
         return when (
             val result = gateway.request(ClientMessage.SessionDelete(requestId, sessionId), requestId)
@@ -1933,8 +2057,10 @@ public class DefaultSessionRepository @Inject constructor(
                     // Desktop broadcasts a fresh snapshot too; drop local state now
                     // so the row disappears without waiting for the round trip.
                     _sessions.update { list -> list.filterNot { it.id == sessionId } }
-                    messagesBySession.update { it - sessionId }
-                    sessionHistoryStore.remove(sessionId)
+                    historyLocks.computeIfAbsent(owner to sessionId) { Mutex() }.withLock {
+                        if (owner == historyOwner()) messagesBySession.update { it - sessionId }
+                        sessionHistoryStore.remove(owner, sessionId)
+                    }
                     localSharedBySession.update { it - sessionId }
                     composeBySession.update { it - sessionId }
                     tasksBySession.update { it - sessionId }
@@ -1962,17 +2088,29 @@ public class DefaultSessionRepository @Inject constructor(
                     gate.withPermit {
                         // Search every cached session locally so a sweep does not fan out into a
                         // full RPC per session.
-                        val messages = messagesBySession.value[session.id]
-                            ?: sessionHistoryStore.load(session.id)
-                            ?: when (val loaded = loadHistory(session.id)) {
-                                is AnyaResult.Success -> loaded.data
-                                is AnyaResult.Failure -> emptyList()
+                        val owner = historyOwner()
+                        var before: String? = null
+                        val seen = mutableSetOf<String?>()
+                        var match: ChatMessage? = null
+                        while (match == null && seen.add(before) && owner == historyOwner()) {
+                            val page = sessionHistoryStore.loadPage(owner, session.id, before)
+                                ?: if (connectionRepository.connectionState.value == ConnectionState.Connected) {
+                                    (requestHistory(owner, session.id, null, before, HISTORY_PAGE_SIZE, project = false) as? AnyaResult.Success)?.data
+                                } else null
+                            if (page == null) break
+                            match = page.messages.firstOrNull { message ->
+                                message.content.contains(needle, ignoreCase = true) ||
+                                    message.reasoning.orEmpty().contains(needle, ignoreCase = true)
                             }
-                        val match = messages.firstOrNull { message ->
-                            message.content.contains(needle, ignoreCase = true) ||
-                                message.reasoning.orEmpty().contains(needle, ignoreCase = true)
-                        } ?: return@withPermit null
-                        val source = match.content.ifBlank { match.reasoning.orEmpty() }
+                            before = page.messages.firstOrNull()?.id
+                            if (!page.hasMore || before == null) break
+                        }
+                        match ?: return@withPermit null
+                        val source = if (match.content.contains(needle, ignoreCase = true)) {
+                            match.content
+                        } else {
+                            match.reasoning.orEmpty()
+                        }
                         SessionSearchHit(
                             session = session,
                             matchKind = SessionSearchMatchKind.Message,
@@ -1996,21 +2134,19 @@ public class DefaultSessionRepository @Inject constructor(
         imageGen: ImageGenWire?,
     ): AnyaResult<String> {
         val requestId = UUID.randomUUID().toString()
-        val targetSession = sessionId.orEmpty()
-        if (targetSession.isNotBlank()) {
-            val optimistic = ChatMessage(
-                id = "local-$requestId",
-                sessionId = targetSession,
-                role = ChatRole.User,
-                content = message,
-                status = MessageStatus.Complete,
-                createdAtEpochMs = System.currentTimeMillis(),
-            )
-            upsertMessage(targetSession, optimistic)
-        }
+        val targetSession = sessionId?.takeIf { it.isNotBlank() } ?: "session-${UUID.randomUUID()}"
+        val optimistic = ChatMessage(
+            id = "local-$requestId",
+            sessionId = targetSession,
+            role = ChatRole.User,
+            content = message,
+            status = MessageStatus.Pending,
+            createdAtEpochMs = System.currentTimeMillis(),
+        )
+        upsertMessage(targetSession, optimistic)
         val clientMessage = ClientMessage.ChatSend(
             requestId = requestId,
-            sessionId = sessionId,
+            sessionId = targetSession,
             message = message,
             workspaceId = workspaceId,
             chatMode = chatMode?.wireValue(),
@@ -2019,25 +2155,28 @@ public class DefaultSessionRepository @Inject constructor(
             chatModelProvider = chatModelProvider,
             imageGen = imageGen,
         )
-        if (targetSession.isBlank()) {
-            // Brand-new session: wait for the RPC so we learn the desktop-assigned id.
-            return when (val result = gateway.request(clientMessage, requestId, timeoutMs = 30_000)) {
-                is AnyaResult.Failure -> result
-                is AnyaResult.Success -> {
-                    val rpc = result.data
-                    val newSessionId = (rpc.data as? JsonObject)?.string("sessionId")
-                    when {
-                        !rpc.ok -> AnyaResult.Failure(AnyaError.Network(rpc.error ?: "chat.send failed"))
-                        newSessionId.isNullOrBlank() ->
-                            AnyaResult.Failure(AnyaError.Protocol("chat.send returned no sessionId"))
-                        else -> AnyaResult.Success(newSessionId)
-                    }
-                }
+        var confirmedId: String? = null
+        val owner = historyOwner()
+        phoneTasks.begin(targetSession, chatMode)?.let { phoneSendRequests[requestId] = owner to it }
+        try {
+            val rpc = when (val result = gateway.request(clientMessage, requestId, timeoutMs = 30_000)) {
+                is AnyaResult.Failure -> return result
+                is AnyaResult.Success -> result.data
             }
-        }
-        return when (val send = gateway.send(clientMessage)) {
-            is AnyaResult.Success -> AnyaResult.Success(requestId)
-            is AnyaResult.Failure -> send
+            if (!rpc.ok) return AnyaResult.Failure(AnyaError.Network(rpc.error ?: "chat.send failed"))
+            val payload = rpc.data as? JsonObject
+            confirmedId = payload?.string("userMessageId")
+                ?: return AnyaResult.Failure(AnyaError.Protocol("chat.send returned no userMessageId"))
+            return AnyaResult.Success(if (sessionId.isNullOrBlank()) targetSession else requestId)
+        } finally {
+            if (confirmedId == null) {
+                phoneSendRequests.remove(requestId)?.let { phoneTasks.acknowledged(it.second, null) }
+            }
+            val serverId = confirmedId
+            messagesBySession.update { map ->
+                val current = map[targetSession].orEmpty()
+                map + (targetSession to reconcileSentMessage(current, optimistic, serverId))
+            }
         }
     }
 
@@ -2064,8 +2203,9 @@ public class DefaultSessionRepository @Inject constructor(
             }
             val sessionId = messagesBySession.value.entries
                 .firstOrNull { (_, messages) -> messages.any { it.id == messageId } }
-                ?.key
+                ?.key ?: phoneTasks.activeMessages().entries.firstOrNull { it.value == messageId }?.key
             if (sessionId != null) {
+                phoneTasks.end(sessionId, messageId)
                 patchRunState(sessionId, AgentRunState.Idle)
             }
         }
@@ -2406,16 +2546,17 @@ public class DefaultSessionRepository @Inject constructor(
     private fun handleEvent(name: String, data: JsonObject) {
         when (name) {
             "session.snapshot" -> applySnapshot(data)
+            "task.status" -> if (supportsTaskStatus) {
+                val status = json.decodeFromJsonElement<RemoteTaskStatus>(data)
+                status.sessionId?.let { applyRemoteTask(it, status) }
+            }
             "session.status" -> {
                 val sessionId = data.string("sessionId") ?: return
                 val runState = data.string("runState")?.let { runCatching {
                     AgentRunState.valueOf(it)
                 }.getOrNull() } ?: return
-                _sessions.update { list ->
-                    list.map { session ->
-                        if (session.id == sessionId) session.copy(runState = runState) else session
-                    }
-                }
+                if (!supportsTaskStatus) phoneTasks.status(sessionId, runState)
+                patchRunState(sessionId, runState)
             }
             "session.title" -> {
                 val sessionId = data.string("sessionId") ?: return
@@ -2462,14 +2603,13 @@ public class DefaultSessionRepository @Inject constructor(
             }
             "chat.started" -> {
                 val sessionId = data.string("sessionId") ?: return
+                (data["assistantMessage"] as? JsonObject)?.string("id")?.let { message ->
+                    scheduledTurns.started(sessionId, message, data["userMessage"] == kotlinx.serialization.json.JsonNull)
+                }
                 if (!sessionId.startsWith("plugin:") && "-sub-" !in sessionId &&
                     _sessions.value.none { it.id == sessionId }
                 ) {
                     appScope.launch { refreshSessions() }
-                }
-                messagesBySession.update { map ->
-                    val cleaned = map[sessionId].orEmpty().filterNot { it.id.startsWith("local-") }
-                    map + (sessionId to cleaned)
                 }
                 data["userMessage"]?.let { element ->
                     runCatching { json.decodeFromJsonElement<ChatMessage>(element) }
@@ -2479,7 +2619,10 @@ public class DefaultSessionRepository @Inject constructor(
                 data["assistantMessage"]?.let { element ->
                     runCatching { json.decodeFromJsonElement<ChatMessage>(element) }
                         .getOrNull()
-                        ?.let { upsertMessage(sessionId, it) }
+                        ?.let {
+                            if (!supportsTaskStatus) phoneTasks.started(sessionId, it.id, it.createdAtEpochMs)
+                            upsertMessage(sessionId, it)
+                        }
                 }
                 touchSession(sessionId)
                 patchRunState(sessionId, AgentRunState.Streaming)
@@ -2488,6 +2631,7 @@ public class DefaultSessionRepository @Inject constructor(
                 val sessionId = data.string("sessionId") ?: return
                 val messageId = data.string("messageId") ?: return
                 val delta = data.string("delta").orEmpty()
+                if (!supportsTaskStatus) phoneTasks.output(sessionId, messageId, thinking = false)
                 upsertAssistantDelta(sessionId, messageId, delta)
                 patchRunState(sessionId, AgentRunState.Streaming)
             }
@@ -2495,13 +2639,14 @@ public class DefaultSessionRepository @Inject constructor(
                 val sessionId = data.string("sessionId") ?: return
                 val messageId = data.string("messageId") ?: return
                 val delta = data.string("content").orEmpty()
+                if (!supportsTaskStatus) phoneTasks.output(sessionId, messageId, thinking = true)
                 upsertAssistantReasoningDelta(sessionId, messageId, delta)
                 patchRunState(sessionId, AgentRunState.Streaming)
             }
             "chat.status", "ChatStatus" -> {
                 val sessionId = data.string("sessionId") ?: return
                 val messageId = data.string("messageId") ?: return
-                applyChatStatus(sessionId, messageId, data.string("kind").orEmpty())
+                applyChatStatus(sessionId, messageId, data)
             }
             "chat.tokenUsage", "ChatTokenUsage" -> {
                 val sessionId = data.string("sessionId") ?: return
@@ -2529,7 +2674,6 @@ public class DefaultSessionRepository @Inject constructor(
             "session.rewound" -> {
                 val sessionId = data.string("sessionId") ?: return
                 // Another client rolled the session back; refetch the truncated history.
-                messagesBySession.update { it - sessionId }
                 appScope.launch { loadHistory(sessionId) }
             }
             "chat.userContent", "ChatUserContent" -> {
@@ -2543,6 +2687,15 @@ public class DefaultSessionRepository @Inject constructor(
                     map + (sessionId to current)
                 }
             }
+            "delivery.ready" -> requestDeliverySync()
+            "chat.completion" -> {
+                val session = data.string("sessionId") ?: return
+                val message = data.string("messageId") ?: return
+                phoneTasks.end(session, message)
+                if (data.string("requestOrigin") == "scheduled") {
+                    notifyScheduled(historyOwner(), session, message, data.string("preview"))
+                }
+            }
             "chat.finished", "ChatFinished" -> {
                 val sessionId = data.string("sessionId") ?: return
                 val messageId = data.string("messageId") ?: return
@@ -2551,10 +2704,14 @@ public class DefaultSessionRepository @Inject constructor(
                 val completedAt = data["completedAtEpochMs"]?.jsonPrimitive?.longOrNull
                     ?: System.currentTimeMillis()
                 finalizeAssistant(sessionId, messageId, content, reasoning, completedAt)
+                if (!supportsTaskStatus) phoneTasks.end(sessionId, messageId, allowWaiting = true)
                 // Desktop emits `session.status` right before `chat.finished`; when a plan
                 // gate or tool approval is pending it says WaitingApproval and the turn is
                 // not really over, so only fall back to Idle when nothing is blocking.
                 val current = _sessions.value.firstOrNull { it.id == sessionId }?.runState
+                if (scheduledTurns.finished(sessionId, messageId, data.string("requestOrigin"), current, content)) {
+                    notifyScheduled(historyOwner(), sessionId, messageId, content.trim().take(160))
+                }
                 if (current != AgentRunState.WaitingApproval && current != AgentRunState.WaitingAskUser) {
                     patchRunState(sessionId, AgentRunState.Idle)
                 }
@@ -2567,6 +2724,7 @@ public class DefaultSessionRepository @Inject constructor(
                 val sessionId = data.string("sessionId") ?: return
                 val messageId = data.string("messageId")
                 if (messageId != null) {
+                    phoneTasks.end(sessionId, messageId)
                     messagesBySession.update { map ->
                         val current = map[sessionId].orEmpty().toMutableList()
                         val index = current.indexOfFirst { it.id == messageId }
@@ -2577,9 +2735,11 @@ public class DefaultSessionRepository @Inject constructor(
                     }
                 }
                 patchRunState(sessionId, AgentRunState.Error)
+                if (messageId == null) phoneTasks.status(sessionId, AgentRunState.Error)
             }
-            "tool.approval", "tool-approval" -> {
+            "tool.approval", "tool-approval", "path.permission", "path-permission", "PathPermission" -> {
                 val sessionId = data.string("sessionId") ?: return
+                if (!supportsTaskStatus) phoneTasks.status(sessionId, AgentRunState.WaitingApproval)
                 patchRunState(sessionId, AgentRunState.WaitingApproval)
             }
             "tool.started", "tool-started", "ToolStarted" -> {
@@ -2590,6 +2750,7 @@ public class DefaultSessionRepository @Inject constructor(
             }
             "AskUser", "ask.user", "ask-user" -> {
                 val sessionId = data.string("sessionId") ?: return
+                if (!supportsTaskStatus) phoneTasks.status(sessionId, AgentRunState.WaitingAskUser)
                 patchRunState(sessionId, AgentRunState.WaitingAskUser)
                 // Ask interrupts generation — stop treating the assistant bubble as streaming.
                 messagesBySession.update { map ->
@@ -2684,6 +2845,15 @@ public class DefaultSessionRepository @Inject constructor(
     }
 
     private fun handleRpc(result: ServerMessage.RpcResult) {
+        // Apply send acknowledgements on the same ordered observer as chat.finished.
+        // The RPC waiter's coroutine may already be running ahead of earlier gateway frames.
+        phoneSendRequests.remove(result.requestId)?.let { (owner, task) ->
+            val payload = result.data as? JsonObject
+            val accepted = result.ok && owner == historyOwner() && payload?.string("sessionId") == task.session &&
+                !payload.string("userMessageId").isNullOrBlank()
+            phoneTasks.acknowledged(task, if (accepted) payload?.string("assistantMessageId") else null)
+            return
+        }
         if (archivedSessionRequests.remove(result.requestId)) {
             if (result.ok) applyArchivedSessions(result.data as? JsonObject)
             return
@@ -2701,29 +2871,9 @@ public class DefaultSessionRepository @Inject constructor(
                 applySnapshot(payload)
                 return
             }
-            if (payload.containsKey("messages")) {
-                val sessionId = payload.string("sessionId") ?: return
-                // `session.staged.*` also returns `{ sessionId, messages }`, but those
-                // `messages` are plain strings (or `[]`). Treating them as chat history
-                // wiped the transcript whenever the staged queue was empty — which is
-                // exactly when the agent is idle / after chat.finished flush.
-                val rawMessages = payload["messages"] as? JsonArray ?: return
-                if (rawMessages.isEmpty()) return
-                if (rawMessages.first() !is JsonObject) return
-                val incoming = runCatching {
-                    json.decodeFromJsonElement<List<ChatMessage>>(rawMessages)
-                }.getOrElse { error ->
-                    Timber.w(error, "Failed to decode session history for %s", sessionId)
-                    return
-                }
-                val runState = _sessions.value.find { it.id == sessionId }?.runState
-                messagesBySession.update { map ->
-                    val local = map[sessionId].orEmpty()
-                    map + (sessionId to mergeHistory(local, incoming, runState))
-                }
-                hydrateSharedCardsFromHistory(sessionId, incoming)
-                return
-            }
+            // History, detail, older pages and staged queues all use "messages".
+            // Each request applies its own response with the appropriate merge semantics.
+            if (payload.containsKey("messages")) return
             if (payload.containsKey("compose")) {
                 val sessionId = payload.string("sessionId") ?: return
                 val compose = runCatching {
@@ -2752,9 +2902,14 @@ public class DefaultSessionRepository @Inject constructor(
         runCatching {
             data["sessions"]?.let { element ->
                 _sessions.value = json.decodeFromJsonElement(element)
+                reconcileTaskSnapshot(data["taskRevision"]?.jsonPrimitive?.longOrNull)
             }
             data["workspaces"]?.let { element ->
                 _workspaces.value = json.decodeFromJsonElement(element)
+            }
+            val owner = historyOwner()
+            if (owner.isNotEmpty() && data.containsKey("sessions") && data.containsKey("workspaces")) {
+                desktopCache.edit().putString("$owner.sessionCatalog", data.toString()).apply()
             }
         }.onFailure { error ->
             Timber.w(error, "Failed to apply session snapshot")
@@ -2766,6 +2921,137 @@ public class DefaultSessionRepository @Inject constructor(
             inboxResultStore.removeSessions(previousIds - nextIds - archivedIds)
         }
         settleIdleStreaming()
+    }
+
+    private fun saveTaskOwner(session: String, message: String?, started: Long) {
+        val owner = taskOwner.takeIf { it.isNotBlank() } ?: historyOwner().takeIf { it.isNotBlank() } ?: return
+        val key = "$owner/$session"
+        val edit = taskOwners.edit()
+        if (message == null) edit.remove(key) else edit.putString(key, "$started:$message")
+        edit.apply()
+    }
+
+    private fun savedTaskOwners(): Map<String, String> {
+        val prefix = "$taskOwner/"
+        return taskOwners.all.entries.filter { it.key.startsWith(prefix) && it.value is String }
+            .associate { it.key.removePrefix(prefix) to (it.value as String) }
+    }
+
+    private fun applyRemoteTask(session: String, status: RemoteTaskStatus, renewLease: Boolean = false) {
+        val saved = taskOwners.getString("$taskOwner/$session", null)
+        val message = saved?.substringAfter(':')
+        val resolved = if (status.startedAtEpochMs == null && saved != null && status.messageId == message) {
+            status.copy(startedAtEpochMs = saved.substringBefore(':').toLongOrNull())
+        } else status
+        val auditedTurn = if (renewLease && status.phase == "idle") {
+            activeTaskStatuses.value[session]?.messageId
+        } else null
+        if (!phoneTasks.authoritative(session, resolved, renewLease)) return
+        // A missed finish leaves the composer locked and the final text missing even
+        // after the activity card closes. Fetch the latest page once on this transition.
+        if (auditedTurn != null && (status.messageId == null || status.messageId == auditedTurn) &&
+            activeTaskStatuses.value[session] == null) {
+            val runState = _sessions.value.firstOrNull { it.id == session }?.runState
+            if (runState != AgentRunState.Error) patchRunState(session, AgentRunState.Idle)
+            messagesBySession.update { all ->
+                val rows = all[session] ?: return@update all
+                val index = rows.indexOfFirst { it.id == auditedTurn &&
+                    (it.status == MessageStatus.Streaming || it.status == MessageStatus.Pending) }
+                if (index < 0) return@update all
+                val closed = if (runState == AgentRunState.Error) MessageStatus.Error else MessageStatus.Complete
+                all + (session to rows.toMutableList().apply { this[index] = this[index].copy(status = closed) })
+            }
+            appScope.launch { loadHistory(session) }
+        }
+        if (saved == null) return
+        if (status.phase != "idle" && status.messageId == message) {
+            phoneTasks.restoreOwnership(session, requireNotNull(message))
+        } else if (status.phase != "idle" || status.messageId == null || status.messageId == message) {
+            saveTaskOwner(session, null, 0)
+        }
+    }
+
+    private fun reconcileTaskSnapshot(revision: Long?) {
+        val active = phoneTasks.activeMessages()
+        val sessions = _sessions.value.associateBy { it.id }
+        if (supportsTaskStatus) {
+            if (revision == null) return
+            for (id in sessions.keys + active.keys + savedTaskOwners().keys) {
+                val task = sessions[id]?.activeTask ?: RemoteTaskStatus(phase = "idle", revision = revision)
+                applyRemoteTask(id, task)
+            }
+        } else {
+            for ((session, message) in active) {
+                phoneTasks.reconcile(session, message, sessions[session]?.runState, null)
+            }
+            for ((session, saved) in savedTaskOwners()) {
+                val state = sessions[session]?.runState
+                if (state == null || state == AgentRunState.Idle || state == AgentRunState.Error) {
+                    saveTaskOwner(session, null, 0)
+                } else if (active[session] == saved.substringAfter(':')) {
+                    phoneTasks.renew(session)
+                }
+            }
+        }
+    }
+
+    private suspend fun restoreLegacyTasks(owner: String, verified: MutableSet<String>) {
+        // Old gateways cannot identify their active turn in session.list. Verify the most
+        // recent assistant id once per connection before restoring a persisted activity.
+        for ((session, saved) in savedTaskOwners()) {
+            if (session in verified || owner != historyOwner()) continue
+            val state = _sessions.value.firstOrNull { it.id == session }?.runState ?: continue
+            if (state == AgentRunState.Idle || state == AgentRunState.Error) continue
+            val id = UUID.randomUUID().toString()
+            val result = gateway.request(ClientMessage.SessionHistory(id, session, detail = HISTORY_DETAIL_REPLY, limit = 2), id)
+            val rpc = (result as? AnyaResult.Success)?.data ?: continue
+            if (!rpc.ok || owner != historyOwner() || taskOwners.getString("$owner/$session", null) != saved) continue
+            val rows = (rpc.data as? JsonObject)?.get("messages") ?: continue
+            val reply = json.decodeFromJsonElement<List<ChatMessage>>(rows).lastOrNull { it.role == ChatRole.Assistant }
+            val message = saved.substringAfter(':')
+            val current = _sessions.value.firstOrNull { it.id == session }?.runState
+            val waiting = current == AgentRunState.WaitingApproval || current == AgentRunState.WaitingAskUser
+            if (reply?.id == message && (waiting || (current == AgentRunState.Streaming &&
+                    (reply.status == MessageStatus.Streaming || reply.status == MessageStatus.Pending)))) {
+                phoneTasks.started(session, message, saved.substringBefore(':').toLongOrNull() ?: reply.createdAtEpochMs)
+                phoneTasks.status(session, requireNotNull(current))
+                phoneTasks.restoreOwnership(session, message)
+            } else {
+                phoneTasks.end(session, message)
+                saveTaskOwner(session, null, 0)
+            }
+            verified.add(session)
+        }
+    }
+
+    private fun startTaskAudit() {
+        taskAudit?.cancel()
+        val owner = taskOwner
+        taskAudit = appScope.launch {
+            val legacyVerified = mutableSetOf<String>()
+            while (isActive && owner == historyOwner() && gateway.state.value == GatewaySocketState.Open) {
+                val sessions = (phoneTasks.activeMessages().keys + savedTaskOwners().keys).toList()
+                if (sessions.isNotEmpty()) {
+                    if (supportsTaskStatus) {
+                        val id = UUID.randomUUID().toString()
+                        val reply = gateway.request(ClientMessage.TaskStatusGet(id, sessions), id)
+                        val rpc = (reply as? AnyaResult.Success)?.data
+                        if (rpc?.ok == true && owner == historyOwner()) {
+                            val tasks = (rpc.data as? JsonObject)?.get("tasks") as? JsonArray
+                            tasks?.forEach { item ->
+                                val task = runCatching { json.decodeFromJsonElement<RemoteTaskStatus>(item) }
+                                    .getOrNull() ?: return@forEach
+                                task.sessionId?.let { applyRemoteTask(it, task, renewLease = true) }
+                            }
+                        }
+                    } else {
+                        refreshSessions()
+                        restoreLegacyTasks(owner, legacyVerified)
+                    }
+                }
+                delay(30_000)
+            }
+        }
     }
 
     /** Desktop runState is Idle/Error: local Streaming bubbles were missed `chat.finished`. */
@@ -2798,74 +3084,11 @@ public class DefaultSessionRepository @Inject constructor(
         }
     }
 
-    private fun mergeHistory(
-        local: List<ChatMessage>,
-        incoming: List<ChatMessage>,
-        runState: AgentRunState?,
-    ): List<ChatMessage> {
-        val localById = local.associateBy { it.id }
-        val merged = incoming.map { remote ->
-            val prev = localById[remote.id] ?: return@map remote
-            mergeRemoteMessage(prev, remote)
-        }
-        val incomingIds = incoming.mapTo(HashSet()) { it.id }
-        val stillRunning = runState == AgentRunState.Streaming ||
-            runState == AgentRunState.WaitingApproval ||
-            runState == AgentRunState.WaitingAskUser
-        val extras = local.filter { message ->
-            message.id !in incomingIds &&
-                message.role == ChatRole.Assistant &&
-                (message.status == MessageStatus.Streaming || message.status == MessageStatus.Pending) &&
-                stillRunning
-        }
-        return (merged + extras).sortedBy { it.createdAtEpochMs }
-    }
-
-    private fun mergeRemoteMessage(local: ChatMessage, incoming: ChatMessage): ChatMessage {
-        val incomingLive = incoming.status == MessageStatus.Streaming ||
-            incoming.status == MessageStatus.Pending
-        val content = if (incomingLive) {
-            if (local.content.length > incoming.content.length) local.content else incoming.content
-        } else {
-            incoming.content.ifBlank { local.content }
-        }
-        val localReasoning = local.reasoning.orEmpty()
-        val incomingReasoning = incoming.reasoning.orEmpty()
-        val reasoning = if (incomingLive) {
-            when {
-                localReasoning.length > incomingReasoning.length -> local.reasoning
-                incomingReasoning.isNotBlank() -> incoming.reasoning
-                else -> local.reasoning
-            }
-        } else {
-            incoming.reasoning?.takeIf { it.isNotBlank() } ?: local.reasoning
-        }
-        return incoming.copy(
-            content = content,
-            reasoning = reasoning,
-            toolActivities = incoming.toolActivities.ifEmpty { local.toolActivities },
-            codeChanges = incoming.codeChanges.ifEmpty { local.codeChanges },
-            planTasks = incoming.planTasks.ifEmpty { local.planTasks },
-            sharedFiles = incoming.sharedFiles.ifEmpty { local.sharedFiles },
-            sharedUrls = incoming.sharedUrls.ifEmpty { local.sharedUrls },
-            // Older desktops omit the timeline; keep the order we observed live.
-            workTimeline = incoming.workTimeline.ifEmpty { local.workTimeline },
-            completedAtEpochMs = incoming.completedAtEpochMs ?: local.completedAtEpochMs,
-            estimatedTokens = incoming.estimatedTokens ?: local.estimatedTokens,
-            activityStatus = if (incomingLive) local.activityStatus else null,
-            createdAtEpochMs = if (incoming.createdAtEpochMs > 0L) {
-                incoming.createdAtEpochMs
-            } else {
-                local.createdAtEpochMs
-            },
-        )
-    }
-
     private fun patchRunState(sessionId: String, runState: AgentRunState) {
         _sessions.update { list ->
-            list.map { session ->
-                if (session.id == sessionId) session.copy(runState = runState) else session
-            }
+            val index = list.indexOfFirst { it.id == sessionId }
+            if (index < 0 || list[index].runState == runState) return@update list
+            list.toMutableList().apply { this[index] = this[index].copy(runState = runState) }
         }
     }
 
@@ -2884,7 +3107,10 @@ public class DefaultSessionRepository @Inject constructor(
             val current = map[sessionId].orEmpty().toMutableList()
             val index = current.indexOfFirst { it.id == message.id }
             if (index >= 0) {
-                current[index] = message
+                val previous = current[index]
+                current[index] = if (message.role == ChatRole.Assistant && message.status == MessageStatus.Streaming &&
+                    (previous.workTimeline.isNotEmpty() || previous.completedAtEpochMs != null)
+                ) previous.copy(createdAtEpochMs = message.createdAtEpochMs) else message
             } else {
                 current += message
             }
@@ -2949,17 +3175,36 @@ public class DefaultSessionRepository @Inject constructor(
      * Mirrors the desktop store: a stream retry wipes partial text and keeps only finished
      * tools; `context_compacted*` / blank clears the label; anything else is shown as-is.
      */
-    private fun applyChatStatus(sessionId: String, messageId: String, kind: String) {
+    private fun applyChatStatus(sessionId: String, messageId: String, data: JsonObject) {
+        val kind = data.string("kind").orEmpty()
+        val note = kind.takeIf { it.startsWith("agent_progress:") }?.substringAfter(':')?.trim()
+        val snapshot = data["snapshot"] as? JsonObject
+        val retryTimeline = (snapshot?.get("workTimeline") as? JsonArray)?.let {
+            runCatching { json.decodeFromJsonElement<List<WorkTimelineItem>>(it) }.getOrNull()
+        }
         messagesBySession.update { map ->
             val current = map[sessionId].orEmpty().toMutableList()
             val index = current.indexOfFirst { it.id == messageId }
+            if (!note.isNullOrEmpty()) {
+                val message = current.getOrNull(index) ?: ChatMessage(
+                    id = messageId, sessionId = sessionId, role = ChatRole.Assistant, content = "",
+                    status = MessageStatus.Streaming, createdAtEpochMs = System.currentTimeMillis(),
+                )
+                val next = message.withPublicProgress(data.string("progressId"), note)
+                if (next === message) return@update map
+                if (index < 0) current.add(next) else current[index] = next
+                return@update map + (sessionId to current)
+            }
+            if (note != null) return@update map
             if (index < 0) return@update map
             val old = current[index]
             current[index] = if (kind.startsWith("stream_retry")) {
                 old.copy(
-                    content = "",
-                    reasoning = null,
-                    workTimeline = emptyList(),
+                    content = snapshot?.string("content").orEmpty(),
+                    reasoning = snapshot?.string("reasoning"),
+                    workTimeline = retryTimeline.orEmpty(),
+                    historyRevision = null,
+                    streamAttempt = old.streamAttempt + 1,
                     toolActivities = old.toolActivities.filter { it.status != "running" },
                     activityStatus = kind,
                     status = MessageStatus.Streaming,
@@ -2981,26 +3226,9 @@ public class DefaultSessionRepository @Inject constructor(
         completedAtEpochMs: Long,
     ) {
         messagesBySession.update { map ->
-            val current = map[sessionId].orEmpty().toMutableList()
-            val index = current.indexOfFirst { it.id == messageId }
-            if (index >= 0) {
-                val old = current[index]
-                current[index] = old.copy(
-                    content = content,
-                    reasoning = reasoning ?: old.reasoning,
-                    status = MessageStatus.Complete,
-                    completedAtEpochMs = completedAtEpochMs,
-                    activityStatus = null,
-                    toolActivities = old.toolActivities.map { activity ->
-                        if (activity.status == "running") {
-                            activity.copy(status = if (activity.success) "done" else "error")
-                        } else {
-                            activity
-                        }
-                    },
-                )
-            }
-            map + (sessionId to current)
+            map + (sessionId to completeAssistantMessage(
+                map[sessionId].orEmpty(), sessionId, messageId, content, reasoning, completedAtEpochMs,
+            ))
         }
     }
 
@@ -3011,6 +3239,7 @@ public class DefaultSessionRepository @Inject constructor(
         val toolName = data.string("toolName").orEmpty()
         val title = data.string("title").orEmpty().ifBlank { toolName }
         val kind = data.string("kind").orEmpty().ifBlank { "other" }
+        if (!supportsTaskStatus) phoneTasks.tool(sessionId, messageId, activityId, kind, toolName, finished)
         val detail = data.string("detail")
         val result = data.string("result")
         val success = data["success"]?.jsonPrimitive?.booleanOrNull ?: true
@@ -3368,8 +3597,14 @@ public class DefaultSessionRepository @Inject constructor(
     }
 
     private fun resetLocalProjection() {
+        scheduledTurns.clear()
+        phoneSendRequests.clear()
+        taskAudit?.cancel()
+        taskOwner = ""
+        phoneTasks.clear()
         _sessions.value = emptyList()
         _workspaces.value = emptyList()
+        olderCursors.value = emptyMap()
         messagesBySession.value = emptyMap()
         localSharedBySession.value = emptyMap()
         composeBySession.value = emptyMap()
@@ -3383,7 +3618,8 @@ public class DefaultSessionRepository @Inject constructor(
 
     private companion object {
         /** `session.history` detail level that skips each turn's execution process. */
-        const val HISTORY_DETAIL_LIGHT = "light"
+        const val HISTORY_DETAIL_REPLY = "reply"
+        const val HISTORY_PAGE_SIZE = 40
         val SHARE_OFFER_ID_RE = Regex("""offerId=([A-Za-z0-9-]+)""")
         val SHARE_MIME_RE = Regex("""mime=([^,\s)]+)""")
         val SHARE_SIZE_RE = Regex("""size=(\d+)""")

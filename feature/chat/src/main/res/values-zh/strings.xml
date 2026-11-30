@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="chat_quote_reply">回复</string>
+    <string name="chat_cancel_quote">取消引用</string>
+    <string name="chat_processing">处理中…</string>
     <string name="shared_file_receiving">正在接收…</string>
     <string name="shared_file_fetch">获取</string>
     <string name="shared_file_tap_to_fetch">点按获取文件</string>
@@ -35,4 +38,5 @@
     <string name="chat_review_empty_uncommitted">当前工作区没有未提交的变更</string>
     <string name="chat_review_empty_round">本轮暂无文件编辑</string>
     <string name="chat_review_empty_session">本会话暂无文件编辑</string>
+    <string name="chat_older_messages">加载更早的消息</string>
 </resources>

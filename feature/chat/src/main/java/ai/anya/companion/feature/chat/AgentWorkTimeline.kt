@@ -59,45 +59,17 @@ import ai.anya.companion.core.designsystem.component.MascotFace
 import ai.anya.companion.core.designsystem.component.MascotState
 import ai.anya.companion.core.designsystem.theme.AnyaSpace
 import ai.anya.companion.core.model.session.ChatMessage
-import ai.anya.companion.core.model.session.MessageCacheUsage
 import ai.anya.companion.core.model.session.MessageStatus
 import ai.anya.companion.core.model.session.PlanTaskItem
 import ai.anya.companion.core.model.session.SessionCheckpoint
 import ai.anya.companion.core.model.session.ToolActivity
 import ai.anya.companion.core.model.session.WorkTimelineItem
-import ai.anya.companion.core.model.session.estimateTokens
-import ai.anya.companion.core.model.session.formatTokenCount
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
-/* ---------------------------------------------------------------------------------------------
- * Segment model — a port of desktop AgentWorkDetails.vue so both clients show the same turn
- * structure: interleaved reasoning / tool / narration / reply, with the completed preamble folded.
- * ------------------------------------------------------------------------------------------- */
-
-internal sealed class WorkSegment {
-    abstract val id: String
-
-    data class Reasoning(override val id: String, val content: String) : WorkSegment()
-    data class Narration(override val id: String, val content: String) : WorkSegment()
-    data class Content(override val id: String, val content: String) : WorkSegment()
-    data class Inline(
-        override val id: String,
-        val activities: MutableList<ToolActivity>,
-        val operations: Boolean,
-    ) : WorkSegment()
-    data class Process(
-        override val id: String,
-        val activities: MutableList<ToolActivity>,
-        val operations: Boolean,
-    ) : WorkSegment()
-}
-
-private val SHOWCASE_KINDS = setOf("shell", "create", "edit", "delete", "move", "image")
-private val TASK_LIST_TOOLS = setOf("update_tasks", "todo_write")
 internal val SUBAGENT_TOOLS = setOf(
     "run_subagent", "run_parallel_subagents", "run_skill", "explore_codebase", "research_topic",
     "review_code", "review_security", "generate_word", "docx", "pandoc",
@@ -111,205 +83,6 @@ private val FILE_TOOLS = setOf(
 private val SEARCH_TOOLS = setOf(
     "search_files", "grep", "list_symbols", "fetch_url", "search_memory", "search_chats",
 )
-
-internal fun visibleActivities(message: ChatMessage): List<ToolActivity> =
-    message.toolActivities.filter { !(it.toolName == "ask_user" && it.status != "running") }
-
-/** Task lists + finished images + shell/file edits stay in the open stream. */
-private fun isInlineActivity(activity: ToolActivity): Boolean {
-    if (activity.kind == "image") return activity.status != "running"
-    if (activity.toolName in TASK_LIST_TOOLS) return true
-    return activity.kind in SHOWCASE_KINDS
-}
-
-private fun isOperationsActivity(activity: ToolActivity): Boolean =
-    activity.kind in SHOWCASE_KINDS && activity.kind != "shell" && activity.kind != "image"
-
-private fun canMergeActivities(last: ToolActivity, next: ToolActivity): Boolean {
-    // Keep image cards in their own segment so the completed fold can leave them visible.
-    if (last.kind == "image" || next.kind == "image") return last.kind == "image" && next.kind == "image"
-    return isOperationsActivity(last) == isOperationsActivity(next)
-}
-
-private fun pushActivity(segments: MutableList<WorkSegment>, activity: ToolActivity) {
-    val inline = isInlineActivity(activity)
-    val operations = isOperationsActivity(activity)
-    val last = segments.lastOrNull()
-    val lastActivities = when (last) {
-        is WorkSegment.Inline -> if (inline && last.operations == operations) last.activities else null
-        is WorkSegment.Process -> if (!inline && last.operations == operations) last.activities else null
-        else -> null
-    }
-    if (lastActivities != null && lastActivities.isNotEmpty() && canMergeActivities(lastActivities.first(), activity)) {
-        if (lastActivities.none { it.id == activity.id }) lastActivities += activity
-        return
-    }
-    val id = (if (inline) "inline-" else "process-") + activity.id
-    segments += if (inline) {
-        WorkSegment.Inline(id, mutableListOf(activity), operations)
-    } else {
-        WorkSegment.Process(id, mutableListOf(activity), operations)
-    }
-}
-
-/** Same parallel batch can be recorded under new activity ids on stream retry. */
-private fun parallelSubagentFingerprint(activity: ToolActivity): String? {
-    if (activity.toolName != "run_parallel_subagents") return null
-    val tasks = activity.arguments?.get("tasks") as? JsonArray ?: return activity.id
-    val prompts = tasks.map { value ->
-        (value as? kotlinx.serialization.json.JsonObject)?.get("prompt")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-    }
-    return activity.toolName + ":" + prompts.joinToString("\u0000")
-}
-
-private fun considerActivity(segments: MutableList<WorkSegment>, seen: MutableSet<String>, activity: ToolActivity) {
-    if (!seen.add(activity.id)) return
-    val fingerprint = parallelSubagentFingerprint(activity)
-    if (fingerprint != null) {
-        for (segment in segments) {
-            val list = when (segment) {
-                is WorkSegment.Inline -> segment.activities
-                is WorkSegment.Process -> segment.activities
-                else -> continue
-            }
-            val index = list.indexOfFirst { parallelSubagentFingerprint(it) == fingerprint }
-            if (index >= 0) {
-                list[index] = activity
-                return
-            }
-        }
-    }
-    pushActivity(segments, activity)
-}
-
-private fun textOf(segment: WorkSegment, reasoning: Boolean): String? = when {
-    reasoning && segment is WorkSegment.Reasoning -> segment.content
-    !reasoning && segment is WorkSegment.Content -> segment.content
-    else -> null
-}
-
-/**
- * Append any part of [finalText] not already covered by the matching segments — keeps the
- * reply visible even when the timeline is missing, partial or stale.
- */
-private fun reconcileTrailingText(out: MutableList<WorkSegment>, reasoning: Boolean, finalText: String?) {
-    val finalValue = finalText.orEmpty()
-    if (finalValue.isEmpty()) return
-    val accumulated = buildString { out.forEach { s -> textOf(s, reasoning)?.let(::append) } }
-    if (finalValue == accumulated) return
-    val kind = if (reasoning) "reasoning" else "content"
-    if (accumulated.isEmpty() || finalValue.startsWith(accumulated)) {
-        val missing = finalValue.substring(accumulated.length)
-        if (missing.isEmpty()) return
-        val last = out.lastOrNull()
-        when {
-            reasoning && last is WorkSegment.Reasoning -> out[out.lastIndex] = last.copy(content = last.content + missing)
-            !reasoning && last is WorkSegment.Content -> out[out.lastIndex] = last.copy(content = last.content + missing)
-            reasoning -> out += WorkSegment.Reasoning("$kind-final-${out.size}", missing)
-            else -> out += WorkSegment.Content("$kind-final-${out.size}", missing)
-        }
-        return
-    }
-    if (accumulated.contains(finalValue)) return
-    val notice = finalValue.trim()
-    if (notice.isEmpty() || accumulated.contains(notice)) return
-    val text = if (notice.startsWith("已停止") || notice.startsWith("Stopped")) "\n\n$notice" else notice
-    out += if (reasoning) WorkSegment.Reasoning("$kind-final-${out.size}", text) else WorkSegment.Content("$kind-final-${out.size}", text)
-}
-
-private fun pickFullText(fromMessage: String, fromSegments: String): String = when {
-    fromMessage.isEmpty() -> fromSegments
-    fromSegments.isEmpty() -> fromMessage
-    fromMessage == fromSegments -> fromMessage
-    fromMessage.startsWith(fromSegments) -> fromMessage
-    fromSegments.startsWith(fromMessage) -> fromSegments
-    else -> if (fromSegments.length >= fromMessage.length) fromSegments else fromMessage
-}
-
-/** Once the turn is finished, fold every interleaved reasoning chunk into a single entry. */
-private fun coalesceCompletedReasoning(out: List<WorkSegment>, message: ChatMessage): List<WorkSegment> {
-    val fromMessage = message.reasoning?.trim().orEmpty()
-    val fromSegments = out.filterIsInstance<WorkSegment.Reasoning>().joinToString("") { it.content }
-    val combined = pickFullText(fromMessage, fromSegments)
-    val withoutReasoning = out.filter { it !is WorkSegment.Reasoning }
-    if (combined.isEmpty()) return withoutReasoning
-    val block = WorkSegment.Reasoning("${message.id}-reasoning-completed", combined)
-    val firstIdx = out.indexOfFirst { it is WorkSegment.Reasoning }
-    if (firstIdx <= 0) return listOf(block) + withoutReasoning
-    val before = out.subList(0, firstIdx).filter { it !is WorkSegment.Reasoning }
-    val after = out.subList(firstIdx, out.size).filter { it !is WorkSegment.Reasoning }
-    return before + block + after
-}
-
-/**
- * After tools finish, fold mid-turn narration (content before the last tool) into a collapsed
- * block. Only the final reply after the last tool stays outside the completed fold.
- */
-private fun coalesceCompletedNarration(out: List<WorkSegment>, message: ChatMessage): List<WorkSegment> {
-    val lastToolIdx = out.indexOfLast { it is WorkSegment.Process || it is WorkSegment.Inline }
-    if (lastToolIdx < 0) return out
-    val intermediate = mutableListOf<String>()
-    val kept = mutableListOf<WorkSegment>()
-    var insertAt = 0
-    out.forEachIndexed { i, segment ->
-        if (segment is WorkSegment.Content && i < lastToolIdx) {
-            if (segment.content.isNotBlank()) intermediate += segment.content.trim()
-            if (intermediate.size == 1) insertAt = kept.size
-            return@forEachIndexed
-        }
-        kept += segment
-    }
-    val joined = intermediate.joinToString("\n\n").trim()
-    val hasVisibleReply = kept.any { it is WorkSegment.Content }
-    var visibleTail = ""
-    var folded = joined
-    if (!hasVisibleReply && intermediate.isNotEmpty()) {
-        visibleTail = intermediate.last()
-        folded = intermediate.dropLast(1).joinToString("\n\n").trim()
-    }
-    if (folded.isNotEmpty()) {
-        if (kept.firstOrNull() is WorkSegment.Reasoning) insertAt = maxOf(insertAt, 1)
-        kept.add(insertAt.coerceAtMost(kept.size), WorkSegment.Narration("${message.id}-narration-completed", folded))
-    }
-    if (visibleTail.isNotEmpty()) {
-        kept += WorkSegment.Content("${message.id}-narration-tail", visibleTail)
-    }
-    return kept
-}
-
-/** Single chronological stream with process-detail chunks interleaved. */
-internal fun buildWorkSegments(message: ChatMessage, streaming: Boolean): List<WorkSegment> {
-    val visible = visibleActivities(message)
-    val topLevel = visible.filter { it.parentActivityId == null }
-    val byId = topLevel.associateBy { it.id }
-    val out = mutableListOf<WorkSegment>()
-    val seen = HashSet<String>()
-    for (item in message.workTimeline) {
-        when (item) {
-            is WorkTimelineItem.Reasoning -> if (item.content.isNotBlank()) out += WorkSegment.Reasoning(item.id, item.content)
-            is WorkTimelineItem.Content -> if (item.content.isNotBlank()) out += WorkSegment.Content(item.id, item.content)
-            is WorkTimelineItem.Tool -> byId[item.toolActivityId]?.let { considerActivity(out, seen, it) }
-        }
-    }
-    reconcileTrailingText(out, reasoning = true, message.reasoning)
-    reconcileTrailingText(out, reasoning = false, message.content)
-    for (activity in topLevel) considerActivity(out, seen, activity)
-    if (streaming) return out
-    return coalesceCompletedNarration(coalesceCompletedReasoning(out, message), message)
-}
-
-internal fun isGeneratedImageSegment(segment: WorkSegment): Boolean {
-    val activities = when (segment) {
-        is WorkSegment.Inline -> segment.activities
-        is WorkSegment.Process -> segment.activities
-        else -> return false
-    }
-    return activities.isNotEmpty() && activities.all { it.kind == "image" }
-}
-
-/** After the turn completes, images stay next to the reply instead of inside the fold. */
-internal fun isReplySegment(segment: WorkSegment): Boolean =
-    segment is WorkSegment.Content || isGeneratedImageSegment(segment)
 
 /* ------------------------------ display helpers (toolActivityDisplay.ts) ------------------------------ */
 
@@ -355,23 +128,6 @@ internal fun summarizeProcessActivities(activities: List<ToolActivity>): String 
     if (searches > 0) parts += "$searches 次搜索"
     if (others > 0) parts += "$others 个步骤"
     return parts.joinToString("，")
-}
-
-/** Compact stats for the completed work fold header (tools · searches · thinking). */
-internal fun summarizeWorkFoldMeta(activities: List<ToolActivity>, reasoningSegments: Int): String {
-    val tools = activities.filter { it.toolName != "ask_user" }
-    val searchCount = tools.count { categorizeActivity(it) == ActivityCategory.Search }
-    val parts = mutableListOf<String>()
-    if (tools.isNotEmpty()) parts += "${tools.size} 个工具"
-    if (searchCount > 0) parts += "$searchCount 次搜索"
-    if (reasoningSegments > 0) parts += "$reasoningSegments 段思考"
-    return parts.joinToString(" · ")
-}
-
-internal fun countReasoningSegments(message: ChatMessage): Int {
-    val fromTimeline = message.workTimeline.count { it is WorkTimelineItem.Reasoning && it.content.isNotBlank() }
-    if (fromTimeline > 0) return fromTimeline
-    return if (message.reasoning.isNullOrBlank()) 0 else 1
 }
 
 /** Short variant label for disclosure rows. */
@@ -441,7 +197,6 @@ internal fun isProcessSegmentCollapsible(activities: List<ToolActivity>, pool: L
 @Immutable
 internal data class TurnActions(
     val checkpointsByUserMessage: Map<String, SessionCheckpoint> = emptyMap(),
-    val cacheUsages: Map<String, MessageCacheUsage> = emptyMap(),
     val rewinding: Boolean = false,
     val onRewind: (userMessageId: String) -> Unit = {},
     val onInspectSubagent: (parent: ToolActivity, pool: List<ToolActivity>) -> Unit = { _, _ -> },
@@ -450,242 +205,48 @@ internal data class TurnActions(
 
 internal val LocalTurnActions = staticCompositionLocalOf { TurnActions() }
 
-/**
- * Whether the model's reasoning is rendered in the transcript (Settings → Chat display).
- * Off by default on phones. Only [WorkSegment.Reasoning] honours it — mid-turn narration stays
- * visible because it is the agent talking to the user, not hidden chain-of-thought.
- */
-internal val LocalShowThinking = staticCompositionLocalOf { false }
-
-/** Per-message UI state for the process toggles (desktop `processOpen` / `userToggledProcess`). */
-private class ProcessOpenState {
-    val open = mutableStateMapOf<String, Boolean>()
-    val userToggled = mutableStateMapOf<String, Boolean>()
-}
-
-/**
- * Renders an assistant turn like the desktop: live turns keep chronological interleaving;
- * completed turns fold thinking + tools under "已完成" and leave images + the reply open.
- */
-@Composable
-internal fun AgentWorkDetails(
-    message: ChatMessage,
-    foldExpanded: Boolean,
-    onFoldExpandedChange: (Boolean) -> Unit,
-    onOpenDiff: (DiffViewRequest) -> Unit,
-    /** True when the desktop left this turn's execution process out of the history payload. */
-    detailOmitted: Boolean = false,
-    /** Called once, the first time the user expands something, to fetch that detail. */
-    onNeedDetail: () -> Unit = {},
-) {
-    val streaming = message.status == MessageStatus.Streaming || message.status == MessageStatus.Pending
-    val segments = remember(message, streaming) { buildWorkSegments(message, streaming) }
-    if (segments.isEmpty()) return
-    val visible = remember(message.toolActivities) { visibleActivities(message) }
-    val imageRefs = remember(message.toolActivities) { collectGeneratedImageRefs(message.toolActivities) }
-    val processState = remember(message.id) { ProcessOpenState() }
-    val waitingForAskUser = visible.any { it.toolName == "ask_user" && it.status == "running" }
-
-    // A light payload ships only the final answer; the process is fetched the first time the user
-    // opens it, instead of being pulled in for every turn on session open.
-    val anyProcessOpen = remember(processState) {
-        derivedStateOf { processState.open.values.any { it } }
-    }
-    LaunchedEffect(detailOmitted, anyProcessOpen.value) {
-        if (detailOmitted && anyProcessOpen.value) onNeedDetail()
+/** Public assistant text in conversation order. Some desktops repeat streamed content in the final field. */
+internal fun replyText(message: ChatMessage): String {
+    val timeline = message.workTimeline
+    val boundary = timeline.indexOfLast { it is WorkTimelineItem.Tool || it is WorkTimelineItem.Progress }
+    if (boundary < 0) return message.content.ifBlank {
+        timeline.filterIsInstance<WorkTimelineItem.Content>().joinToString("") { it.content }
     }
 
-    // Collapsed by default; only auto-expand while showcase work is actively running.
-    val statusKey = segments.joinToString("|") { s ->
-        if (s is WorkSegment.Process) s.id + ":" + s.activities.joinToString(",") { it.status } else s.id
-    }
-    LaunchedEffect(statusKey, waitingForAskUser, streaming) {
-        for (segment in segments) {
-            if (segment !is WorkSegment.Process) continue
-            if (processState.userToggled[segment.id] == true) continue
-            processState.open[segment.id] = waitingForAskUser ||
-                segment.activities.any { it.status == "running" && it.kind in SHOWCASE_KINDS }
+    val paragraphs = mutableListOf<String>()
+    val prefix = StringBuilder()
+    val section = StringBuilder()
+    for (i in 0..boundary) {
+        when (val item = timeline[i]) {
+            is WorkTimelineItem.Content -> {
+                section.append(item.content)
+                prefix.append(item.content)
+            }
+            is WorkTimelineItem.Tool, is WorkTimelineItem.Progress -> {
+                if (section.isNotBlank()) paragraphs += section.toString()
+                section.clear()
+                if (item is WorkTimelineItem.Progress && item.content.isNotBlank()) paragraphs += item.content
+            }
+            else -> Unit
         }
     }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
-    ) {
-        if (streaming) {
-            var seenReasoning = false
-            segments.forEach { segment ->
-                val showReasoningSummary = segment is WorkSegment.Reasoning && !seenReasoning
-                if (segment is WorkSegment.Reasoning) seenReasoning = true
-                WorkSegmentView(
-                    segment = segment,
-                    streaming = true,
-                    showReasoningSummary = showReasoningSummary,
-                    pool = visible,
-                    processState = processState,
-                    imageRefs = imageRefs,
-                    onOpenDiff = onOpenDiff,
-                )
-            }
-        } else {
-            val preamble = segments.filterNot(::isReplySegment)
-            val reply = segments.filter(::isReplySegment)
-            if (preamble.isNotEmpty()) {
-                val showThinking = LocalShowThinking.current
-                val meta = remember(message, showThinking) {
-                    summarizeWorkFoldMeta(
-                        visible,
-                        if (showThinking) countReasoningSegments(message) else 0,
-                    )
-                }
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onFoldExpandedChange(!foldExpanded) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (foldExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(12.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        )
-                        Text(
-                            text = "已完成",
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (meta.isNotEmpty()) {
-                            Spacer(modifier = Modifier.weight(1f))
-                            Text(
-                                text = meta,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                            )
-                        }
-                    }
-                    if (foldExpanded) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 2.dp, bottom = 2.dp),
-                            verticalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
-                        ) {
-                            preamble.forEach { segment ->
-                                WorkSegmentView(
-                                    segment = segment,
-                                    streaming = false,
-                                    showReasoningSummary = false,
-                                    pool = visible,
-                                    processState = processState,
-                                    imageRefs = imageRefs,
-                                    onOpenDiff = onOpenDiff,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            reply.forEach { segment ->
-                WorkSegmentView(
-                    segment = segment,
-                    streaming = false,
-                    showReasoningSummary = true,
-                    pool = visible,
-                    processState = processState,
-                    imageRefs = imageRefs,
-                    onOpenDiff = onOpenDiff,
-                    collapsibleProcess = false,
-                )
-            }
-        }
+    val streamedTail = timeline.drop(boundary + 1).filterIsInstance<WorkTimelineItem.Content>().joinToString("") { it.content }
+    val tail = message.content.removePrefix(prefix.toString()).ifBlank { streamedTail }
+    if (tail.isNotBlank()) {
+        // A short, tool-free turn can repeat the latest explicit progress as its completion.
+        if (tail != paragraphs.lastOrNull() || streamedTail.isNotEmpty()) paragraphs += tail
     }
+    return paragraphs.joinToString("\n\n")
 }
 
 @Composable
-private fun WorkSegmentView(
-    segment: WorkSegment,
-    streaming: Boolean,
-    showReasoningSummary: Boolean,
-    pool: List<ToolActivity>,
-    processState: ProcessOpenState,
-    imageRefs: Map<String, GeneratedImageRef>,
-    onOpenDiff: (DiffViewRequest) -> Unit,
-    collapsibleProcess: Boolean = true,
-) {
-    when (segment) {
-        is WorkSegment.Reasoning -> ReasoningSection(
-            reasoning = segment.content,
-            streaming = streaming,
-            showSummary = showReasoningSummary,
-            visible = LocalShowThinking.current,
-        )
-        is WorkSegment.Narration -> ReasoningSection(
-            reasoning = segment.content,
-            streaming = false,
-            showSummary = true,
-            title = "执行详情",
-        )
-        is WorkSegment.Content -> AssistantMarkdown(content = segment.content, imageRefs = imageRefs)
-        is WorkSegment.Inline -> ToolActivityList(activities = segment.activities, pool = pool, onOpenDiff = onOpenDiff)
-        is WorkSegment.Process -> {
-            val collapsible = collapsibleProcess && isProcessSegmentCollapsible(segment.activities, pool)
-            if (!collapsible) {
-                ToolActivityList(activities = segment.activities, pool = pool, onOpenDiff = onOpenDiff)
-            } else {
-                val open = processState.open[segment.id] == true
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                processState.userToggled[segment.id] = true
-                                processState.open[segment.id] = !open
-                            }
-                            .padding(vertical = 3.dp, horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (open) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(12.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        )
-                        Text(
-                            text = summarizeProcessActivities(segment.activities),
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (segment.activities.any { it.status == "running" }) {
-                            CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp)
-                        }
-                    }
-                    if (open) {
-                        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                            Box(
-                                modifier = Modifier
-                                    .width(1.5.dp)
-                                    .fillMaxHeight()
-                                    .padding(vertical = 2.dp)
-                                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                            )
-                            Column(modifier = Modifier.weight(1f).padding(start = 8.dp)) {
-                                ToolActivityList(activities = segment.activities, pool = pool, onOpenDiff = onOpenDiff)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+internal fun AssistantReply(message: ChatMessage, text: String) {
+    val images = remember(message.toolActivities) {
+        message.toolActivities.filter { isGeneratedImageActivity(it) && it.status != "running" && it.parentActivityId == null }
     }
+    val imageRefs = remember(images) { collectGeneratedImageRefs(images) }
+    images.forEach { GeneratedImageToolCard(activity = it) }
+    if (text.isNotBlank()) AssistantMarkdown(content = text, imageRefs = imageRefs)
 }
 
 /**
@@ -923,13 +484,12 @@ private fun formatDuration(ms: Long): String {
 
 /**
  * Stats row under an assistant turn, matching the desktop message actions: mascot + state
- * caption while live, "已处理 N s", "≈ N tokens" and the copy button.
+ * caption while live, "已处理 N s", and the copy button.
  */
 @Composable
 internal fun TurnFooter(
     message: ChatMessage,
     turnStartedAtEpochMs: Long?,
-    turnUserMessage: ChatMessage?,
     copyButton: @Composable () -> Unit,
 ) {
     val live = message.status == MessageStatus.Streaming || message.status == MessageStatus.Pending
@@ -943,12 +503,9 @@ internal fun TurnFooter(
         val finished = if (live) clock else message.completedAtEpochMs
         if (finished == null || finished < started) null else formatDuration(finished - started)
     }
-    val tokens = remember(message, turnUserMessage) {
-        (turnUserMessage?.estimateTokens() ?: 0) + message.estimateTokens()
-    }
     val state = turnMascotState(message)
     val caption = if (state == MascotState.Idle || state == MascotState.Done) "" else mascotStateLabel(state)
-    val showFooter = duration != null || (!live && (tokens > 0 || message.content.isNotBlank()))
+    val showFooter = duration != null || (!live && message.content.isNotBlank())
     if (!showFooter) return
 
     Row(
@@ -973,21 +530,6 @@ internal fun TurnFooter(
             }
             Text(
                 text = "已处理 $duration",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-            )
-        }
-        if (tokens > 0 && !live) {
-            Text(
-                text = "≈ ${formatTokenCount(tokens)} tokens",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-            )
-        }
-        val cacheHit = LocalTurnActions.current.cacheUsages[message.id]?.hitPercent
-        if (cacheHit != null && !live) {
-            Text(
-                text = "缓存命中 $cacheHit%",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
             )
@@ -1047,6 +589,8 @@ internal fun AssistantActivityIndicator(label: String, drawing: Boolean) {
 }
 
 /* ------------------------------ embedded task list (update_tasks / todo_write) ------------------------------ */
+
+private val TASK_LIST_TOOLS = setOf("update_tasks", "todo_write")
 
 internal fun tasksFromActivity(activity: ToolActivity): List<PlanTaskItem> {
     if (activity.toolName !in TASK_LIST_TOOLS) return emptyList()

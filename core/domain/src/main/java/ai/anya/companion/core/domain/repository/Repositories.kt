@@ -41,6 +41,7 @@ public enum class ConnectionState {
 }
 
 public interface ConnectionRepository {
+    public val backgroundConnectionRequested: Flow<Boolean>
     public val connectionState: StateFlow<ConnectionState>
     public val credential: StateFlow<DeviceCredential?>
     public val pairedDevices: StateFlow<List<DeviceCredential>>
@@ -72,6 +73,8 @@ public interface ConnectionRepository {
 }
 
 public interface SessionRepository {
+    public val activeTaskStatuses: StateFlow<Map<String, ai.anya.companion.core.domain.download.SessionTaskStatus>>
+    public fun taskPhase(sessionId: String): Flow<ai.anya.companion.core.domain.download.PhoneTaskActivity?>
     public fun requestDeliverySync() {}
     public val sessions: StateFlow<List<ChatSessionSummary>>
     /** Archived chats (desktop `session.listArchived`); not shown in the main list. */
@@ -111,6 +114,7 @@ public interface SessionRepository {
 
     public suspend fun refreshSessions(): AnyaResult<List<ChatSessionSummary>>
     public suspend fun refreshArchivedSessions(): AnyaResult<List<ChatSessionSummary>>
+    public fun olderCursor(sessionId: String): Flow<String?>
     public suspend fun loadHistory(sessionId: String): AnyaResult<List<ChatMessage>>
     /**
      * Loads one page of history older than [beforeMessageId] and merges it into the projection.

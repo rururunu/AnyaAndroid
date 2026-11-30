@@ -1,0 +1,5 @@
+<resources>
+    <string name="task_widget_name">Anya task status</string>
+    <string name="task_widget_idle">No active tasks</string>
+    <string name="task_widget_offline">Waiting for the desktop</string>
+</resources>

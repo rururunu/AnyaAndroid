@@ -161,7 +161,6 @@ internal fun buildSubagentViewMessage(entry: SubagentEntry, parent: ToolActivity
 internal fun SubagentSheet(
     parent: ToolActivity,
     pool: List<ToolActivity>,
-    onOpenDiff: (DiffViewRequest) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val entries = remember(parent, pool) { subagentEntriesFor(parent, pool) }
@@ -169,7 +168,6 @@ internal fun SubagentSheet(
     val entry = entries.getOrNull(selected) ?: entries.firstOrNull() ?: return
     val message = remember(entry, parent, pool) { buildSubagentViewMessage(entry, parent, pool) }
     var taskExpanded by remember(entry.entryId) { mutableStateOf(false) }
-    var foldExpanded by remember(entry.entryId) { mutableStateOf(true) }
 
     AnyaBottomSheet(onDismiss = onDismiss) {
         Column(
@@ -287,12 +285,7 @@ internal fun SubagentSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    AgentWorkDetails(
-                        message = message,
-                        foldExpanded = foldExpanded,
-                        onFoldExpandedChange = { foldExpanded = it },
-                        onOpenDiff = onOpenDiff,
-                    )
+                    AssistantReply(message, replyText(message))
                 }
             }
         }

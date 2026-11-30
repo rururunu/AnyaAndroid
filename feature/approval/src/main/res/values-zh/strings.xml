@@ -28,11 +28,18 @@
     <string name="inbox_group_count">%1$d 项</string>
     <string name="inbox_results_summary">%1$d 个对话 · %2$d 项</string>
     <string name="inbox_quick_ask">随问</string>
-    <string name="inbox_delete_title">删除这条结果</string>
+    <string name="inbox_delete_title">移除这条结果？</string>
     <string name="inbox_delete_body">「%1$s」将从收件箱移除，对话本身不会被删除。</string>
-    <string name="inbox_delete_confirm">删除</string>
+    <string name="inbox_delete_confirm">移除</string>
     <string name="inbox_delete_cancel">取消</string>
     <string name="inbox_clear_results">清空结果</string>
     <string name="inbox_clear_body">将移除这台手机上的全部结果记录。对话和已接收的文件不会被删除。</string>
     <string name="inbox_clear_confirm">全部清空</string>
+    <string name="inbox_open_chat">在对话中打开</string>
+    <string name="inbox_remove_named_result">从收件箱移除「%1$s」</string>
+    <string name="inbox_expanded">已展开</string>
+    <string name="inbox_collapsed">已折叠</string>
+    <plurals name="inbox_result_count">
+        <item quantity="other">%1$d 项结果</item>
+    </plurals>
 </resources>

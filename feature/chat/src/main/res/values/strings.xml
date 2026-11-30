@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="chat_quote_reply">Reply</string>
+    <string name="chat_cancel_quote">Cancel reply</string>
+    <string name="chat_processing">Processing…</string>
     <string name="shared_file_receiving">Receiving…</string>
     <string name="shared_file_fetch">Get</string>
     <string name="shared_file_tap_to_fetch">Tap to download</string>
@@ -35,4 +38,5 @@
     <string name="chat_review_empty_uncommitted">No uncommitted changes in the workspace</string>
     <string name="chat_review_empty_round">No file edits this round</string>
     <string name="chat_review_empty_session">No file edits in this session</string>
+    <string name="chat_older_messages">Load earlier messages</string>
 </resources>

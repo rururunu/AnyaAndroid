@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="task_complete_title">Task complete</string>
+    <string name="task_complete_body">Open the conversation to view the result.</string>
+    <string name="scheduled_notification_channel">Scheduled task messages</string>
+    <string name="scheduled_notification_channel_description">Alerts when a scheduled task sends a new message</string>
+    <string name="scheduled_notification_title">Scheduled task · %1$s</string>
+    <string name="scheduled_notification_body">Open the conversation to read the new message.</string>
     <string name="app_name">Anya</string>
     <string name="nav_conversations">Chats</string>
     <string name="nav_inbox">Inbox</string>
@@ -34,8 +40,8 @@
     <string name="boot_cancel_connect">Cancel connection</string>
     <string name="keep_alive_channel">Anya connection</string>
     <string name="keep_alive_channel_desc">Keeps the remote connection running in the background</string>
-    <string name="keep_alive_title">Anya is connected</string>
-    <string name="keep_alive_text">Keep background restrictions off so you can receive alerts</string>
+    <string name="keep_alive_title">Anya background messages</string>
+    <string name="keep_alive_text">Listening for messages from your paired desktop</string>
     <string name="update_notification_channel">Software updates</string>
     <string name="update_notification_channel_desc">New Companion versions</string>
     <string name="update_notification_title">Anya %1$s is available</string>
@@ -49,4 +55,10 @@
     <string name="update_download_ready_body">Tap to install the new version.</string>
     <string name="update_download_failed_title">Update download failed</string>
     <string name="update_download_failed_body">Tap to retry.</string>
+    <string name="task_activity_channel">Live task status</string>
+    <string name="task_activity_running">Anya is working on your task</string>
+    <string name="task_activity_waiting">Your task needs a response</string>
+    <string name="task_activity_open">Open conversation</string>
+    <string name="task_activity_running_short">Active</string>
+    <string name="task_activity_waiting_short">Review</string>
 </resources>

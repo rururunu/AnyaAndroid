@@ -5,6 +5,9 @@ plugins {
 
 android {
     namespace = "ai.anya.companion"
+    buildFeatures.resValues = true
+    defaultConfig.resValue("string", "xiaomi_task_business",
+        providers.gradleProperty("anya.xiaomiTaskBusiness").orElse("").get())
 }
 
 dependencies {

@@ -35,4 +35,12 @@
     <string name="inbox_clear_results">Clear results</string>
     <string name="inbox_clear_body">All results will be removed from this phone. Chats and shared files are kept.</string>
     <string name="inbox_clear_confirm">Clear all</string>
+    <string name="inbox_open_chat">Open in chat</string>
+    <string name="inbox_remove_named_result">Remove %1$s from the inbox</string>
+    <string name="inbox_expanded">Expanded</string>
+    <string name="inbox_collapsed">Collapsed</string>
+    <plurals name="inbox_result_count">
+        <item quantity="one">%1$d result</item>
+        <item quantity="other">%1$d results</item>
+    </plurals>
 </resources>

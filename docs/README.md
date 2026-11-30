@@ -15,6 +15,7 @@ Desktop Anya (Agent runtime): [github.com/rururunu/Anya](https://github.com/ruru
 | [Architecture](./ARCHITECTURE.md)         | Contributors | Modules, phone ↔ desktop surfaces, LAN / tunnel, protocol    |
 | [Releases & in-app updates](./release.md) | Release      | `latest.json`, APK name, cut-a-release checklist             |
 | [Changelog](../CHANGELOG.md)              | Users        | What shipped in each tag                                     |
+| [v0.3.4 release notes](../release/v0.3.4.md) | Users | Scheduled notifications, pairing, search, and inbox |
 | Desktop [architecture overview](https://github.com/rururunu/Anya/blob/main/docs/architecture-overview.md) | Both repos | Where the gateway lives inside Anya.exe                      |
 
 ```mermaid

@@ -1,6 +1,16 @@
 package ai.anya.companion
 
 import android.app.Notification
+import ai.anya.companion.core.domain.repository.ConnectionRepository
+import ai.anya.companion.core.domain.repository.SessionRepository
+import android.content.pm.ServiceInfo
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -15,7 +25,13 @@ import androidx.core.app.NotificationCompat
  * Without a foreground service, Android may suspend/kill the WebSocket,
  * causing missed desktop-triggered ask/tool-approval interactions.
  */
+@AndroidEntryPoint
 class KeepAliveService : Service() {
+    @Inject lateinit var connection: dagger.Lazy<ConnectionRepository>
+    @Inject lateinit var sessions: dagger.Lazy<SessionRepository>
+    private val scope = MainScope()
+    private var listener: Job? = null
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
@@ -23,16 +39,36 @@ class KeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = buildOngoingNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTI_ID,
-                notification,
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(NOTI_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTI_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+            } else {
+                startForeground(NOTI_ID, notification)
+            }
+        } catch (error: IllegalStateException) {
+            timber.log.Timber.w(error, "System declined background messaging service promotion")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (listener == null) {
+            listener = scope.launch(Dispatchers.IO) {
+                val repository = connection.get()
+                repository.backgroundConnectionRequested.collect { enabled ->
+                    if (enabled) {
+                        repository.nudge()
+                        sessions.get().requestDeliverySync()
+                    } else {
+                        stopSelf()
+                    }
+                }
+            }
         }
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

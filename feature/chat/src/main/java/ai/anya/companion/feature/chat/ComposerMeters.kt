@@ -44,7 +44,6 @@ import ai.anya.companion.core.designsystem.theme.AnyaSpace
 import ai.anya.companion.core.model.session.ChatMessage
 import ai.anya.companion.core.model.session.ChatRole
 import ai.anya.companion.core.model.session.ContextUsageSnapshot
-import ai.anya.companion.core.model.session.MessageCacheUsage
 import kotlin.math.roundToInt
 
 @Composable
@@ -215,7 +214,6 @@ internal fun ContextUsageSheet(
     usage: ContextUsageSnapshot,
     rounds: Int,
     steps: Int,
-    cacheHitPercent: Int? = null,
     onDismiss: () -> Unit,
 ) {
     val percent = usage.percent
@@ -249,21 +247,16 @@ internal fun ContextUsageSheet(
                     color = accent,
                 )
             }
-            Text(
-                text = "~${formatCompactTokens(usage.estimatedTokens)} / ${formatCompactTokens(usage.contextWindowTokens)}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = AnyaSpace.Md),
-            )
+            Spacer(modifier = Modifier.height(AnyaSpace.Md))
             ContextBreakdownBar(
                 system = system.toFloat() / totalParts,
                 tools = tools.toFloat() / totalParts,
                 messages = messages.toFloat() / totalParts,
             )
             Spacer(modifier = Modifier.height(AnyaSpace.Md))
-            ContextLegendRow(color = AnyaColors.MeterBlue, label = "系统 prompt", tokens = system)
-            ContextLegendRow(color = AnyaColors.MeterAmber, label = "工具", tokens = tools)
-            ContextLegendRow(color = AnyaColors.MeterGreen, label = "消息", tokens = messages)
+            ContextLegendRow(color = AnyaColors.MeterBlue, label = "系统 prompt")
+            ContextLegendRow(color = AnyaColors.MeterAmber, label = "工具")
+            ContextLegendRow(color = AnyaColors.MeterGreen, label = "消息")
             Spacer(modifier = Modifier.height(AnyaSpace.Lg))
             Box(
                 modifier = Modifier
@@ -278,12 +271,7 @@ internal fun ContextUsageSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = buildString {
-                    append("$rounds 轮 · $steps 步")
-                    if (cacheHitPercent != null) {
-                        append(" · 缓存命中 $cacheHitPercent%")
-                    }
-                },
+                text = "$rounds 轮 · $steps 步",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
@@ -326,7 +314,7 @@ private fun ContextBreakdownBar(
 }
 
 @Composable
-private fun ContextLegendRow(color: Color, label: String, tokens: Long) {
+private fun ContextLegendRow(color: Color, label: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -346,11 +334,6 @@ private fun ContextLegendRow(color: Color, label: String, tokens: Long) {
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.weight(1f),
         )
-        Text(
-            text = "~${formatCompactTokens(tokens)}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -358,23 +341,6 @@ internal fun contextUsageColor(ratio: Float): Color = when {
     ratio >= 0.9f -> AnyaColors.MeterRed
     ratio >= 0.7f -> AnyaColors.MeterAmber
     else -> AnyaColors.MeterBlue
-}
-
-internal fun formatCompactTokens(value: Long): String {
-    if (value <= 0L) return "0"
-    val abs = value.toDouble()
-    return when {
-        abs >= 1_000_000 -> {
-            val scaled = abs / 1_000_000.0
-            String.format(java.util.Locale.US, "%.1fM", scaled)
-        }
-        abs >= 1_000 -> {
-            val scaled = abs / 1_000.0
-            if (scaled >= 100) String.format(java.util.Locale.US, "%.0fK", scaled)
-            else String.format(java.util.Locale.US, "%.1fK", scaled)
-        }
-        else -> value.toString()
-    }
 }
 
 internal fun sessionRoundCount(messages: List<ChatMessage>): Int =
@@ -385,16 +351,3 @@ internal fun sessionStepCount(messages: List<ChatMessage>): Int =
         // Light history ships a step count instead of the activities themselves.
         if (message.toolActivities.isEmpty()) message.stepCount else message.toolActivities.size
     }
-
-/** Conversation-level DeepSeek prompt-cache hit rate (same formula as desktop). */
-internal fun sessionCacheHitPercent(usages: Collection<MessageCacheUsage>): Int? {
-    var input = 0L
-    var cached = 0L
-    for (usage in usages) {
-        input += maxOf(0L, usage.inputTokens)
-        cached += maxOf(0L, usage.cacheReadTokens)
-    }
-    val prompt = input + cached
-    if (prompt <= 0L) return null
-    return Math.round(cached * 100.0 / prompt).toInt()
-}

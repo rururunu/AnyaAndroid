@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_notification_preferences">通知与提醒</string>
+    <string name="task_notification_allow">允许通知</string>
+    <string name="task_notification_allow_hint">任务完成或需要你确认时，接收系统提醒。</string>
+    <string name="task_notification_granted">系统通知已开启。</string>
+    <string name="task_notification_disabled">请在系统设置中允许通知，以接收任务提醒。</string>
+    <string name="task_island">实时任务岛</string>
+    <string name="task_island_hint">在支持的设备上，从状态栏查看正在进行的任务。</string>
+    <string name="task_island_system_disabled">请在系统设置中允许实时活动，以在状态栏查看任务。</string>
+    <string name="task_notification_system_settings">系统通知设置</string>
+    <string name="task_island_system_settings">系统实时活动设置</string>
+    <string name="task_notification_save">保存</string>
+    <string name="task_notification_later">跳过</string>
+</resources>

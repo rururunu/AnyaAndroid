@@ -52,11 +52,14 @@ public class InboxResultStore @Inject constructor(
         }
     }
 
-    public suspend fun deliveryCursor(deviceId: String): Long =
-        dataStore.data.first()[longPreferencesKey("delivery_cursor_$deviceId")] ?: 0L
+    public suspend fun deliveryCursor(owner: String, legacyDeviceId: String?): Long {
+        val prefs = dataStore.data.first()
+        return prefs[longPreferencesKey("desktop_delivery_cursor_$owner")]
+            ?: legacyDeviceId?.let { prefs[longPreferencesKey("delivery_cursor_$it")] } ?: 0L
+    }
 
-    public suspend fun saveDeliveryPage(deviceId: String, next: Long, records: List<InboxResultRecord>) {
-        val key = longPreferencesKey("delivery_cursor_$deviceId")
+    public suspend fun saveDeliveryPage(owner: String, next: Long, records: List<InboxResultRecord>) {
+        val key = longPreferencesKey("desktop_delivery_cursor_$owner")
         mutex.withLock {
             val saved = dataStore.edit { prefs ->
                 if (next <= (prefs[key] ?: 0L)) return@edit

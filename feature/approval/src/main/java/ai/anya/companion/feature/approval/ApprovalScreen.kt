@@ -1,7 +1,20 @@
 package ai.anya.companion.feature.approval
 
-import androidx.compose.foundation.ExperimentalFoundationApi
+import ai.anya.companion.core.designsystem.component.GroupedDivider
+import ai.anya.companion.core.designsystem.component.GroupedListRow
+import ai.anya.companion.core.designsystem.component.groupedPageColor
+import ai.anya.companion.core.model.inbox.InboxResultRecord
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,20 +29,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,10 +49,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -52,7 +59,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,8 +67,6 @@ import ai.anya.companion.core.designsystem.component.AnyaGlassSegmentedControl
 import ai.anya.companion.core.designsystem.component.AnyaSheetActionRow
 import ai.anya.companion.core.designsystem.component.AnyaSheetCard
 import ai.anya.companion.core.designsystem.component.AnyaSheetHeader
-import ai.anya.companion.core.designsystem.component.AnyaSegmentedControl
-import ai.anya.companion.core.designsystem.component.AnyaSurfaceCard
 import ai.anya.companion.core.designsystem.haptic.rememberAnyaHaptics
 import ai.anya.companion.core.designsystem.theme.AnyaColors
 import ai.anya.companion.core.designsystem.theme.AnyaSpace
@@ -101,17 +105,8 @@ public fun ApprovalTabContent(
     val scope = rememberCoroutineScope()
     val segmentProgress = pagerState.currentPage + pagerState.currentPageOffsetFraction
 
-    // This page owns a *local* backdrop layer rather than borrowing the shell's.
-    //
-    // Why it matters: the shell records every pager page into its own `glassBackdrop`.
-    // A glass reader placed inside a page then sits within the very layer it reads,
-    // which forms a RenderNode cycle - `prepareTreeImpl` recurses until the render
-    // thread's stack overflows (SIGSEGV in RenderThread). That is exactly what happened
-    // when this control first borrowed `glassBackdrop`.
-    //
-    // Here the lists below are recorded into this local layer and the segment control
-    // stays a *sibling* of that subtree, so what it reads can never contain it.
-    val pageBackground = MaterialTheme.colorScheme.background
+    val pageBackground = groupedPageColor()
+    // Keep the segment and its backdrop on sibling layers to avoid a RenderNode cycle.
     val segmentBackdrop = rememberLayerBackdrop {
         drawRect(pageBackground)
         drawContent()
@@ -128,7 +123,7 @@ public fun ApprovalTabContent(
         scope.launch { pagerState.animateScrollToPage(index) }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().background(pageBackground)) {
         AnyaGlassSegmentedControl(
             backdrop = segmentBackdrop,
             options = segmentLabels,
@@ -162,13 +157,7 @@ public fun ApprovalTabContent(
 
     pendingDeleteItem?.let { item ->
         InboxResultDeleteSheet(
-            title = item.record.name.ifBlank {
-                if (item.record.kind == InboxResultKind.Url) {
-                    item.record.publicUrl
-                } else {
-                    item.record.path
-                }
-            },
+            title = item.record.displayTitle(),
             onConfirm = {
                 onDeleteResult(item.record.id)
                 pendingDelete = null
@@ -189,6 +178,8 @@ public fun ApprovalTabContent(
     }
 }
 
+private val inboxListPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 96.dp)
+
 @Composable
 private fun PendingInboxList(
     items: List<ApprovalListItem>,
@@ -199,32 +190,30 @@ private fun PendingInboxList(
             icon = Icons.Outlined.Inbox,
             title = stringResource(R.string.inbox_pending_empty_title),
             subtitle = stringResource(R.string.inbox_pending_empty_subtitle),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(bottom = 72.dp),
         )
         return
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            horizontal = AnyaSpace.Screen,
-            vertical = AnyaSpace.Sm,
-        ),
-        verticalArrangement = Arrangement.spacedBy(AnyaSpace.Md),
-    ) {
-        items(items, key = { it.approval.requestId }) { item ->
+    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = inboxListPadding) {
+        itemsIndexed(items, key = { _, item -> item.approval.requestId }) { index, item ->
             val approval = item.approval
-            InboxCard(
-                kindLabel = approval.kind.label(),
-                kindIcon = approval.kind.icon(),
-                workspaceName = item.workspaceName,
-                title = approval.title,
-                detail = approval.previewSummary ?: approval.toolName,
-                sessionTitle = item.sessionTitle,
-                hint = approval.kind.actionHint(),
-                onClick = {
-                    if (approval.sessionId.isNotBlank()) onOpenSession(approval.sessionId)
-                },
-            )
+            val kind = approval.kind.label()
+            val context = listOfNotNull(kind.takeIf { approval.title.isNotBlank() }, item.workspaceName, item.sessionTitle)
+                .filter { it.isNotBlank() }.joinToString(" · ")
+            val detail = listOfNotNull(context, approval.previewSummary?.takeIf { it.isNotBlank() } ?: approval.toolName)
+                .filter { it.isNotBlank() && it != approval.title }.joinToString("\n")
+            GroupedListRow(first = index == 0, last = index == items.lastIndex) {
+                Column {
+                    InboxRow(
+                        icon = approval.kind.icon(),
+                        title = approval.title.ifBlank { kind },
+                        detail = detail,
+                        actionLabel = approval.kind.actionHint(),
+                        onOpen = if (approval.sessionId.isNotBlank()) ({ onOpenSession(approval.sessionId) }) else null,
+                    )
+                    if (index < items.lastIndex) GroupedDivider(startIndent = 58.dp)
+                }
+            }
         }
     }
 }
@@ -237,99 +226,89 @@ private fun ResultInboxList(
     onDelete: (String) -> Unit,
     onClear: () -> Unit,
 ) {
-    var expandedIds by remember { mutableStateOf(setOf<String>()) }
-    var seenIds by remember { mutableStateOf(setOf<String>()) }
-    LaunchedEffect(groups.map { it.sessionId }) {
-        val ids = groups.map { it.sessionId }.toSet()
-        val newcomers = ids - seenIds
-        expandedIds = (expandedIds.intersect(ids)) + newcomers
-        seenIds = seenIds.intersect(ids) + ids
-    }
+    var collapsedIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val haptics = rememberAnyaHaptics()
     if (groups.isEmpty()) {
         AnyaEmptyState(
             icon = Icons.Rounded.Description,
             title = stringResource(R.string.inbox_results_empty_title),
             subtitle = stringResource(R.string.inbox_results_empty_subtitle),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(bottom = 72.dp),
         )
         return
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            horizontal = AnyaSpace.Screen,
-            vertical = AnyaSpace.Xs,
-        ),
-        verticalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
-    ) {
-        item(key = "clear-results") {
+    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = inboxListPadding) {
+        item(key = "summary") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val count = groups.sumOf { it.items.size }
                 Text(
-                    text = stringResource(
-                        R.string.inbox_results_summary,
-                        groups.size,
-                        groups.sumOf { it.items.size },
-                    ),
-                    style = MaterialTheme.typography.labelMedium,
+                    text = pluralStringResource(R.plurals.inbox_result_count, count, count),
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onClear) {
-                    Icon(
-                        Icons.Rounded.DeleteOutline,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.size(AnyaSpace.Xs))
+                TextButton(onClick = {
+                    haptics.tick()
+                    onClear()
+                }) {
                     Text(stringResource(R.string.inbox_clear_results))
                 }
             }
         }
         groups.forEach { group ->
-            val expanded = group.sessionId in expandedIds
-            stickyHeader(key = "header-${group.sessionId}") {
-                ResultGroupHeader(
-                    sessionTitle = group.sessionTitle,
-                    workspaceName = group.workspaceName,
-                    count = group.items.size,
-                    expanded = expanded,
-                    onToggle = {
-                        expandedIds = if (expanded) {
-                            expandedIds - group.sessionId
-                        } else {
-                            expandedIds + group.sessionId
-                        }
-                    },
-                )
+            val expanded = group.sessionId !in collapsedIds
+            stickyHeader(key = "group-${group.sessionId}") {
+                Column(Modifier.background(groupedPageColor())) {
+                    Spacer(Modifier.height(8.dp))
+                    GroupedListRow(first = true, last = !expanded) {
+                        ResultGroupHeader(group = group, expanded = expanded, onToggle = {
+                            haptics.tick()
+                            collapsedIds = ArrayList(
+                                if (expanded) collapsedIds + group.sessionId else collapsedIds - group.sessionId,
+                            )
+                        })
+                    }
+                }
             }
             if (expanded) {
-                items(group.items, key = { it.record.id }) { item ->
+                itemsIndexed(group.items, key = { _, item -> "result-${item.record.id}" }) { index, item ->
                     val record = item.record
-                    InboxCard(
-                        kindLabel = when (record.kind) {
-                            InboxResultKind.File -> stringResource(R.string.inbox_kind_file)
-                            InboxResultKind.Url -> stringResource(R.string.inbox_kind_url)
-                        },
-                        kindIcon = when (record.kind) {
-                            InboxResultKind.File -> Icons.Rounded.Description
-                            InboxResultKind.Url -> Icons.Rounded.Language
-                        },
-                        workspaceName = item.workspaceName,
-                        title = record.name.ifBlank {
-                            if (record.kind == InboxResultKind.Url) record.publicUrl else record.path
-                        },
-                        detail = resultStatusLabel(record),
-                        sessionTitle = null,
-                        hint = resultHint(record),
-                        unread = false,
-                        onClick = {
-                            if (record.sessionId.isNotBlank()) onOpenSession(record.sessionId)
-                        },
-                        onLongClick = { onDelete(record.id) },
-                    )
+                    val title = record.displayTitle()
+                    val removeLabel = stringResource(R.string.inbox_remove_named_result, title)
+                    val remove = {
+                        haptics.tick()
+                        onDelete(record.id)
+                    }
+                    GroupedListRow(first = false, last = index == group.items.lastIndex) {
+                        Column {
+                            GroupedDivider(startIndent = if (index == 0) 16.dp else 58.dp)
+                            InboxRow(
+                                icon = if (record.kind == InboxResultKind.File) Icons.Rounded.Description else Icons.Rounded.Language,
+                                title = title,
+                                detail = resultStatusLabel(record),
+                                actionLabel = stringResource(R.string.inbox_open_chat),
+                                onOpen = if (record.sessionId.isNotBlank()) ({ onOpenSession(record.sessionId) }) else null,
+                                onLongClick = remove,
+                                longClickLabel = removeLabel,
+                                trailing = {
+                                    IconButton(
+                                        onClick = remove,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = removeLabel,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -337,51 +316,29 @@ private fun ResultInboxList(
 }
 
 @Composable
-private fun ResultGroupHeader(
-    sessionTitle: String?,
-    workspaceName: String?,
-    count: Int,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-) {
-    val title = sessionTitle?.takeIf { it.isNotBlank() }
-        ?: stringResource(R.string.inbox_session_untitled)
-    val subtitle = buildList {
-        workspaceName?.takeIf { it.isNotBlank() }?.let { add(it) }
-        add(stringResource(R.string.inbox_group_count, count))
-    }.joinToString(" · ")
-    val haptics = rememberAnyaHaptics()
+private fun ResultGroupHeader(group: InboxResultGroup, expanded: Boolean, onToggle: () -> Unit) {
+    val count = group.items.size
+    val items = pluralStringResource(R.plurals.inbox_result_count, count, count)
+    val detail = listOfNotNull(group.workspaceName?.takeIf { it.isNotBlank() }, items).joinToString(" · ")
+    val stateLabel = stringResource(if (expanded) R.string.inbox_expanded else R.string.inbox_collapsed)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(AnyaSpace.Md))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-            .clickable {
-                haptics.tick()
-                onToggle()
-            }
-            .padding(horizontal = AnyaSpace.Md, vertical = AnyaSpace.Md),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .semantics { stateDescription = stateLabel }
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(Modifier.weight(1f)) {
             Text(
-                text = title,
+                text = group.sessionTitle?.takeIf { it.isNotBlank() } ?: stringResource(R.string.inbox_session_untitled),
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+                color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Icon(
-            imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+            imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
             modifier = Modifier.size(20.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -391,119 +348,57 @@ private fun ResultGroupHeader(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun InboxCard(
-    kindLabel: String,
-    kindIcon: ImageVector,
-    workspaceName: String?,
+private fun InboxRow(
+    icon: ImageVector,
     title: String,
-    detail: String?,
-    sessionTitle: String?,
-    hint: String,
-    onClick: () -> Unit,
-    unread: Boolean = false,
+    detail: String,
+    actionLabel: String,
+    onOpen: (() -> Unit)?,
     onLongClick: (() -> Unit)? = null,
+    longClickLabel: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
-    AnyaSurfaceCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (onLongClick != null) {
-                    Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                } else {
-                    Modifier.clickable(onClick = onClick)
-                },
-            ),
-    ) {
+    val openModifier = if (onOpen == null) Modifier else Modifier.combinedClickable(
+        role = Role.Button,
+        onClickLabel = actionLabel,
+        onClick = onOpen,
+        onLongClickLabel = longClickLabel,
+        onLongClick = onLongClick,
+    )
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            Modifier.weight(1f).heightIn(min = 56.dp)
+                .then(openModifier)
+                .padding(start = 16.dp, top = 12.dp, end = if (trailing == null) 16.dp else 4.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Box(
+                modifier = Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(groupedPageColor()),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = kindIcon,
-                    contentDescription = null,
-                    modifier = Modifier.size(12.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = kindLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FolderOpen,
-                    contentDescription = null,
-                    modifier = Modifier.size(12.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                )
-                Text(
-                    text = workspaceName ?: stringResource(R.string.inbox_quick_ask),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                if (detail.isNotBlank()) {
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
             }
-            if (unread) {
-                Spacer(modifier = Modifier.weight(1f))
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MaterialTheme.colorScheme.primary),
-                )
+            if (trailing == null && onOpen != null) {
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        if (!detail.isNullOrBlank() && detail != title) {
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        sessionTitle?.let { session ->
-            Text(
-                text = stringResource(R.string.inbox_session_label, session),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = hint,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
-                contentDescription = null,
-                modifier = Modifier.size(12.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        trailing?.invoke()
     }
+}
+
+@Composable
+private fun InboxResultRecord.displayTitle(): String = name.ifBlank {
+    if (kind == InboxResultKind.Url) publicUrl.ifBlank { originUrl }.ifBlank { stringResource(R.string.inbox_kind_url) }
+    else path.ifBlank { stringResource(R.string.inbox_kind_file) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -574,7 +469,7 @@ private fun ApprovalKind.actionHint(): String = when (this) {
 }
 
 @Composable
-private fun resultStatusLabel(record: ai.anya.companion.core.model.inbox.InboxResultRecord): String =
+private fun resultStatusLabel(record: InboxResultRecord): String =
     when (record.kind) {
         InboxResultKind.File -> when (record.fileStatus) {
             SharedFileStatus.Ready -> stringResource(R.string.inbox_status_file_ready)
@@ -586,21 +481,5 @@ private fun resultStatusLabel(record: ai.anya.companion.core.model.inbox.InboxRe
             stringResource(R.string.inbox_status_url_viewed)
         } else {
             stringResource(R.string.inbox_status_url_pending)
-        }
-    }
-
-@Composable
-private fun resultHint(record: ai.anya.companion.core.model.inbox.InboxResultRecord): String =
-    when (record.kind) {
-        InboxResultKind.File -> when (record.fileStatus) {
-            SharedFileStatus.Ready -> stringResource(R.string.inbox_hint_file_ready)
-            SharedFileStatus.Failed -> stringResource(R.string.inbox_hint_file_failed)
-            SharedFileStatus.Pending, SharedFileStatus.Offered ->
-                stringResource(R.string.inbox_hint_file_pending)
-        }
-        InboxResultKind.Url -> if (record.urlViewed) {
-            stringResource(R.string.inbox_hint_url_viewed)
-        } else {
-            stringResource(R.string.inbox_hint_url_pending)
         }
     }

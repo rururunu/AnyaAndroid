@@ -1,0 +1,10 @@
+<resources>
+    <string name="task_phase_running">处理中</string>
+    <string name="task_phase_waiting">待确认</string>
+    <string name="task_phase_thinking">思考中</string>
+    <string name="task_phase_reading">读取中</string>
+    <string name="task_phase_tool">用工具</string>
+    <string name="task_phase_syncing">同步中</string>
+    <string name="task_phase_tool_detail">正在使用工具</string>
+    <string name="task_phase_reconnecting_detail">等待桌面同步</string>
+</resources>

@@ -1,0 +1,5 @@
+<resources>
+    <string name="task_widget_name">Anya 任务状态</string>
+    <string name="task_widget_idle">暂无进行中的任务</string>
+    <string name="task_widget_offline">等待桌面同步</string>
+</resources>

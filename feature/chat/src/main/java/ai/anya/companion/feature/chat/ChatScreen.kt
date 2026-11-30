@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -54,6 +55,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -154,6 +156,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ai.anya.companion.core.designsystem.component.MascotFace
 import ai.anya.companion.core.designsystem.component.MascotState
+import ai.anya.companion.core.domain.download.PhoneTaskActivity
+import ai.anya.companion.core.designsystem.R as DesignR
 import ai.anya.companion.core.designsystem.component.AnyaInlineLoadingMark
 import ai.anya.companion.core.designsystem.component.AnyaGlassIconChip
 import ai.anya.companion.core.designsystem.component.anyaGlassSurface
@@ -413,19 +417,8 @@ private fun buildChatDisplayItems(messages: List<ChatMessage>): List<ChatDisplay
     return items
 }
 
-/** Tracks which completed-turn "已完成" folds are expanded. */
-internal class CompletedFoldController {
-    val expanded = mutableStateMapOf<String, Boolean>()
-
-    fun isExpanded(messageId: String): Boolean = expanded[messageId] == true
-
-    fun setExpanded(messageId: String, value: Boolean) {
-        expanded[messageId] = value
-    }
-}
-
 private fun userMessagePreview(content: String): String {
-    val compact = content.replace(Regex("\\s+"), " ").trim()
+    val compact = parseMessageQuote(content).second.replace(Regex("\\s+"), " ").trim()
     if (compact.isEmpty()) return "用户消息"
     return if (compact.length > 72) compact.take(72) + "…" else compact
 }
@@ -475,6 +468,7 @@ public fun ChatRoute(
         onOpenSettings = onOpenSettings,
         onDraftChange = viewModel::onDraftChange,
         onSend = viewModel::send,
+        onSelectQuote = viewModel::selectQuote,
         onStop = viewModel::stop,
         onChatModeSelect = viewModel::setChatMode,
         onApprovalModeSelect = viewModel::setApprovalMode,
@@ -509,7 +503,6 @@ public fun ChatRoute(
         onLoadWorkingTreeDiff = viewModel::loadWorkingTreeDiff,
         onLoadEnvironmentContext = viewModel::loadEnvironmentContext,
         onLoadOlderHistory = viewModel::loadOlderMessages,
-        onNeedMessageDetail = viewModel::ensureMessageDetail,
         onReadCodePreview = viewModel::readCodePreview,
     )
 }
@@ -532,6 +525,7 @@ public fun ChatScreen(
     onAnswerAsk: (Map<Int, List<String>>, Boolean) -> Unit,
     onAnswerToolApproval: (ai.anya.companion.core.model.approval.ApprovalDecision) -> Unit,
     onRetryConnection: () -> Unit = {},
+    onSelectQuote: (MessageQuote?) -> Unit = {},
     onOpenSettings: () -> Unit = {},
     download: FileDownloadUiState = FileDownloadUiState(),
     localUploads: List<LocalUploadItem> = emptyList(),
@@ -563,11 +557,8 @@ public fun ChatScreen(
         Result.failure(Exception("unavailable"))
     },
     onLoadOlderHistory: () -> Unit = {},
-    /** Fetches a turn's execution process after the user expands it (light history omits it). */
-    onNeedMessageDetail: (String) -> Unit = {},
     onReadCodePreview: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("unavailable")) },
 ) {
-    MessageDetailRequest.handler = onNeedMessageDetail
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -584,65 +575,83 @@ public fun ChatScreen(
         state.messages.filter { it.role == ChatRole.User }.asReversed()
     }
 
-    LaunchedEffect(state.messages, state.focusMessageId) {
+    val displayItems = remember(state.messages) { buildChatDisplayItems(state.messages) }
+    val headerCount = if (state.hasMoreHistory || state.isLoadingOlder) 1 else 0
+    val lastItem = displayItems.lastIndex + headerCount
+    fun itemIndex(messageId: String): Int {
+        val index = displayItems.indexOfFirst { item ->
+            item.key == messageId || (item is ChatDisplayItem.Assistant && item.injects.any { it.id == messageId })
+        }
+        return if (index < 0) -1 else index + headerCount
+    }
+
+    var anchor by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    fun loadBeforeViewport() {
+        if (state.isLoadingOlder || !state.hasMoreHistory) return
+        stickToBottom = false
+        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= headerCount }
+        anchor = (first?.key as? String)?.let { it to -first.offset }
+        onLoadOlderHistory()
+    }
+    LaunchedEffect(state.olderCursor) {
+        anchor?.let { (id, offset) ->
+            val index = itemIndex(id)
+            if (index >= 0 && !listState.isScrollInProgress) listState.scrollToItem(index, offset)
+        }
+        anchor = null
+    }
+
+    var attemptedCursor by remember(state.focusMessageId, state.connectionState) { mutableStateOf<String?>(null) }
+    LaunchedEffect(displayItems, state.olderCursor, state.focusMessageId, state.isLoadingOlder, state.connectionState) {
         val targetId = state.focusMessageId ?: return@LaunchedEffect
         if (didFocusMessage) return@LaunchedEffect
-        val index = state.messages.indexOfFirst { it.id == targetId }
-        if (index < 0) return@LaunchedEffect
-        stickToBottom = false
-        listState.animateScrollToItem(index)
-        didFocusMessage = true
-    }
-
-    LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.content) {
-        if (state.focusMessageId != null && !didFocusMessage) return@LaunchedEffect
-        if (stickToBottom && state.messages.isNotEmpty()) {
-            listState.animateSettleToBottom(state.messages.lastIndex)
-        }
-    }
-
-    LaunchedEffect(bottomInset, stickToBottom, state.messages.size) {
-        if (bottomInset > 0.dp && stickToBottom && state.messages.isNotEmpty()) {
-            listState.animateSettleToBottom(state.messages.lastIndex)
-        }
-    }
-
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (!listState.isScrollInProgress) {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@LaunchedEffect
-            stickToBottom = lastVisible.index >= state.messages.lastIndex - 1 &&
-                lastVisible.offset + lastVisible.size <= info.viewportEndOffset + with(density) { 48.dp.roundToPx() }
-        }
-    }
-
-    // Pull the previous page once the user returns to the very top. Prepending is safe for the
-    // viewport: the list keys items by message id, so Compose keeps the anchored message in place.
-    var sawNonTop by remember { mutableStateOf(false) }
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) return@LaunchedEffect
-        val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-        if (!atTop) {
-            sawNonTop = true
-        } else if (sawNonTop && state.hasMoreHistory) {
+        val index = itemIndex(targetId)
+        if (index >= 0) {
+            stickToBottom = false
+            listState.scrollToItem(index)
+            didFocusMessage = true
+        } else if (state.olderCursor != null && attemptedCursor != state.olderCursor && !state.isLoadingOlder) {
+            attemptedCursor = state.olderCursor
             onLoadOlderHistory()
         }
     }
 
-    fun jumpToMessage(messageId: String) {
-        val messageIndex = state.messages.indexOfFirst { it.id == messageId }
-        if (messageIndex < 0) return
-        stickToBottom = false
-        scope.launch {
-            listState.animateScrollToItem(messageIndex)
+    LaunchedEffect(displayItems.lastOrNull()?.key, state.messages.lastOrNull()?.content, bottomInset, headerCount) {
+        if (state.focusMessageId != null && !didFocusMessage) return@LaunchedEffect
+        if (stickToBottom && displayItems.isNotEmpty()) listState.animateSettleToBottom(lastItem)
+    }
+
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    val nearTop by remember { derivedStateOf { listState.firstVisibleItemIndex <= 2 } }
+    var pagingGesture by remember { mutableStateOf(false) }
+    LaunchedEffect(dragging, nearTop) {
+        if (dragging) {
+            stickToBottom = false
+            pagingGesture = true
         }
+        if (pagingGesture && nearTop && state.hasMoreHistory && !state.isLoadingOlder) {
+            pagingGesture = false
+            loadBeforeViewport()
+        }
+    }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress && listState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+            if (!listState.canScrollForward) stickToBottom = true
+        }
+    }
+
+    fun jumpToMessage(messageId: String) {
+        val index = itemIndex(messageId)
+        if (index < 0) return
+        stickToBottom = false
+        scope.launch { listState.scrollToItem(index) }
     }
 
     fun scrollToBottom() {
         stickToBottom = true
         if (state.messages.isEmpty()) return
         scope.launch {
-            listState.animateSettleToBottom(state.messages.lastIndex)
+            listState.animateSettleToBottom(lastItem)
         }
     }
 
@@ -733,7 +742,6 @@ public fun ChatScreen(
     }
     var selectionEpoch by remember { mutableIntStateOf(0) }
 
-    val foldController = remember { CompletedFoldController() }
 
     Box(
         modifier = Modifier
@@ -789,27 +797,23 @@ public fun ChatScreen(
             }
             val turnActions = remember(
                 state.checkpointsByUserMessage,
-                state.cacheUsages,
                 state.rewinding,
                 onRewindToUserMessage,
                 onReadCodePreview,
             ) {
                 TurnActions(
                     checkpointsByUserMessage = state.checkpointsByUserMessage,
-                    cacheUsages = state.cacheUsages,
                     rewinding = state.rewinding,
                     onRewind = { rewindTarget = it },
                     onInspectSubagent = { parent, pool -> subagentInspect = parent to pool },
                     onReadCodePreview = onReadCodePreview,
                 )
             }
-            val displayItems = remember(messagesSnapshot) { buildChatDisplayItems(messagesSnapshot) }
             key(selectionEpoch) {
                 SelectionContainer(modifier = Modifier.fillMaxSize()) {
                     androidx.compose.runtime.CompositionLocalProvider(
                         LocalGeneratedImageActions provides generatedImageActions,
                         LocalTurnActions provides turnActions,
-                        LocalShowThinking provides state.showThinking,
                     ) {
                     LazyColumn(
                         state = listState,
@@ -824,7 +828,7 @@ public fun ChatScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(AnyaSpace.Lg),
                     ) {
-                        if (state.isLoadingOlder) {
+                        if (headerCount > 0) {
                             item(key = "older-history-loading") {
                                 Box(
                                     modifier = Modifier
@@ -832,7 +836,10 @@ public fun ChatScreen(
                                         .padding(vertical = AnyaSpace.Sm),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    AnyaLoadingIndicator(size = 28.dp, label = null)
+                                    if (state.isLoadingOlder) AnyaLoadingIndicator(size = 28.dp, label = null)
+                                    else TextButton(onClick = ::loadBeforeViewport) {
+                                        Text(stringResource(R.string.chat_older_messages))
+                                    }
                                 }
                             }
                         }
@@ -840,12 +847,12 @@ public fun ChatScreen(
                             when (item) {
                                 is ChatDisplayItem.User -> MessageBubble(
                                     message = item.message,
+                                    onQuote = onSelectQuote,
                                     skills = attachCatalog.skills,
                                     mcpServers = attachCatalog.mcpServers,
                                     onApprovePlan = onApprovePlan,
                                     turnUserMessage = null,
                                     approvedPlanIds = state.planApprovedMessageIds,
-                                    foldController = foldController,
                                     onOpenDiff = { request -> diffRequest = request },
                                     onExportSharedFile = onExportSharedFile,
                                     onFetchSharedFile = onFetchSharedFile,
@@ -858,12 +865,12 @@ public fun ChatScreen(
                                 is ChatDisplayItem.Assistant -> {
                                     MessageBubble(
                                         message = item.message,
+                                        onQuote = onSelectQuote,
                                         skills = attachCatalog.skills,
                                         mcpServers = attachCatalog.mcpServers,
                                         onApprovePlan = onApprovePlan,
                                         turnUserMessage = item.turnUser,
                                         approvedPlanIds = state.planApprovedMessageIds,
-                                        foldController = foldController,
                                         onOpenDiff = { request -> diffRequest = request },
                                         onExportSharedFile = onExportSharedFile,
                                         onFetchSharedFile = onFetchSharedFile,
@@ -984,6 +991,8 @@ public fun ChatScreen(
 
                 MobileComposer(
                     draft = state.draft,
+                    quote = state.quote,
+                    onClearQuote = { onSelectQuote(null) },
                     busy = state.busy,
                     backdrop = backdrop,
                     chatMode = state.compose.chatMode,
@@ -1014,6 +1023,7 @@ public fun ChatScreen(
                         if (slash != null) {
                             runSlash(slash)
                         } else {
+                            stickToBottom = true
                             onSend()
                         }
                     },
@@ -1054,6 +1064,7 @@ public fun ChatScreen(
 
         ChatTopBar(
             chatMode = state.compose.chatMode,
+            phase = state.taskPhase,
             approvalMode = state.compose.toolApprovalMode,
             backdrop = backdrop,
             canvas = canvas,
@@ -1113,7 +1124,6 @@ public fun ChatScreen(
             usage = contextUsage,
             rounds = sessionRoundCount(state.messages),
             steps = sessionStepCount(state.messages),
-            cacheHitPercent = sessionCacheHitPercent(state.cacheUsages.values),
             onDismiss = { sheet = ChatSheet.None },
         )
         ChatSheet.Attach -> AttachSheet(
@@ -1195,6 +1205,9 @@ public fun ChatScreen(
         )
         ChatSheet.UserTurns -> UserTurnsSheet(
             turns = userTurns,
+            hasMore = state.hasMoreHistory,
+            loading = state.isLoadingOlder,
+            onLoadOlder = onLoadOlderHistory,
             onJump = { messageId ->
                 sheet = ChatSheet.None
                 jumpToMessage(messageId)
@@ -1248,7 +1261,6 @@ public fun ChatScreen(
         SubagentSheet(
             parent = parent,
             pool = pool,
-            onOpenDiff = { request -> diffRequest = request },
             onDismiss = { subagentInspect = null },
         )
     }
@@ -1361,6 +1373,7 @@ private fun composerGlassTint(): Color = if (LocalDarkTheme.current) {
 @Composable
 private fun ChatTopBar(
     chatMode: ChatMode,
+    phase: PhoneTaskActivity?,
     approvalMode: ToolApprovalMode,
     backdrop: Backdrop,
     canvas: Color,
@@ -1436,7 +1449,26 @@ private fun ChatTopBar(
                 },
             )
         }
-        Spacer(modifier = Modifier.height(20.dp))
+        if (phase != null) {
+            val (expression, label) = when (phase) {
+                PhoneTaskActivity.Thinking -> MascotState.Thinking to DesignR.string.task_phase_thinking
+                PhoneTaskActivity.Reading -> MascotState.Working to DesignR.string.task_phase_reading
+                PhoneTaskActivity.UsingTool -> MascotState.Working to DesignR.string.task_phase_tool_detail
+                PhoneTaskActivity.Waiting -> MascotState.Waiting to DesignR.string.task_phase_waiting
+                PhoneTaskActivity.Reconnecting -> MascotState.Idle to DesignR.string.task_phase_syncing
+                PhoneTaskActivity.Running -> MascotState.Talking to DesignR.string.task_phase_running
+            }
+            Row(
+                modifier = Modifier.padding(horizontal = AnyaSpace.Screen),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MascotFace(modifier = Modifier.size(30.dp), state = expression, eyesOnly = true, contentDescription = null)
+                Text(stringResource(label), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            Spacer(modifier = Modifier.height(20.dp))
+        }
     }
 }
 
@@ -1537,12 +1569,6 @@ private fun ToolApprovalMode.chineseLabel(): String = when (this) {
     ToolApprovalMode.AlwaysAllow -> "完全访问"
 }
 
-private fun ToolApprovalMode.chineseDescription(): String = when (this) {
-    ToolApprovalMode.Ask -> "只执行读取操作，不通过审批提升写入权限"
-    ToolApprovalMode.Auto -> "可写工作区；访问工作区外路径需确认"
-    ToolApprovalMode.AlwaysAllow -> "可访问工作区外文件与工具；危险命令仍受安全规则限制"
-}
-
 private fun ToolApprovalMode.icon(): ImageVector = when (this) {
     ToolApprovalMode.Ask -> AnyaIcons.ShieldQuestion
     ToolApprovalMode.Auto -> AnyaIcons.Shield
@@ -1582,6 +1608,9 @@ internal fun AnyaBottomSheet(
 @Composable
 private fun UserTurnsSheet(
     turns: List<ChatMessage>,
+    hasMore: Boolean,
+    loading: Boolean,
+    onLoadOlder: () -> Unit,
     onJump: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1647,6 +1676,9 @@ private fun UserTurnsSheet(
                     }
                 }
             }
+            if (hasMore) TextButton(onClick = onLoadOlder, enabled = !loading) {
+                Text(stringResource(R.string.chat_older_messages))
+            }
         }
     }
 }
@@ -1702,7 +1734,6 @@ private fun ApprovalModeSheet(
         ) {
             AnyaSheetHeader(
                 title = "权限范围",
-                subtitle = "决定 Agent 可执行的操作范围",
                 modifier = Modifier.padding(bottom = AnyaSpace.Md),
             )
             val modes = listOf(ToolApprovalMode.Ask, ToolApprovalMode.Auto, ToolApprovalMode.AlwaysAllow)
@@ -1710,7 +1741,6 @@ private fun ApprovalModeSheet(
                 modes.forEachIndexed { index, mode ->
                     SheetOptionRow(
                         label = mode.chineseLabel(),
-                        subtitle = mode.chineseDescription(),
                         selected = mode == current,
                         leading = { ModeGlyph(icon = mode.icon()) },
                         showDivider = index < modes.lastIndex,
@@ -2619,6 +2649,8 @@ private fun SheetOptionRow(
 @Composable
 private fun MobileComposer(
     draft: String,
+    quote: MessageQuote?,
+    onClearQuote: () -> Unit,
     busy: Boolean,
     chatMode: ChatMode,
     modelLabel: String,
@@ -2665,6 +2697,9 @@ private fun MobileComposer(
     val chips = remember(draft) { composerChips(draft) }
     val body = remember(draft) { composerBody(draft) }
     val draftFocus = remember { FocusRequester() }
+    LaunchedEffect(quote, pendingAsk) {
+        if (quote != null && pendingAsk == null) draftFocus.requestFocus()
+    }
     val controlSize = 40.dp
     val edge = 8.dp
     val modelBranding = remember(modelProvider, modelId, modelLabel) {
@@ -2709,6 +2744,7 @@ private fun MobileComposer(
             .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (quote != null && pendingAsk == null) QuotePreview(quote, onClearQuote)
         if (stagedMessages.isNotEmpty() && pendingAsk == null) {
             StagedMessagesPanel(
                 messages = stagedMessages,
@@ -2949,7 +2985,7 @@ private fun StagedMessagesPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = message,
+                    text = parseMessageQuote(message).second,
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -3552,21 +3588,78 @@ private fun ComposerCircleButton(
 // region Message rendering
 
 @Composable
+private fun QuoteButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.Reply,
+            contentDescription = stringResource(R.string.chat_quote_reply),
+            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+internal fun QuotePreview(quote: MessageQuote, onClear: (() -> Unit)? = null) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.size(width = 2.dp, height = 22.dp).background(MaterialTheme.colorScheme.outline))
+        Text(
+            quote.text, modifier = Modifier.weight(1f), maxLines = 2,
+            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (onClear != null) IconButton(onClick = onClear) {
+            Icon(Icons.Rounded.Close, stringResource(R.string.chat_cancel_quote), modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
 private fun MessageBubble(
     message: ChatMessage,
+    onQuote: (MessageQuote) -> Unit,
     skills: List<SkillSummary>,
     mcpServers: List<McpServerSummary>,
     onApprovePlan: (String) -> Unit,
-    /** The user message that started this assistant turn (for duration / token stats). */
+    /** The user message that started this assistant turn (for turn timing). */
     turnUserMessage: ChatMessage? = null,
     approvedPlanIds: Set<String>,
-    foldController: CompletedFoldController,
     onOpenDiff: (DiffViewRequest) -> Unit = {},
     onExportSharedFile: (String) -> Unit = {},
     onFetchSharedFile: (String) -> Unit = {},
     onPreviewSharedImage: (ai.anya.companion.core.model.session.ChatSharedFile) -> Unit = {},
     onOpenSharedUrl: (ai.anya.companion.core.model.session.ChatSharedUrl) -> Unit = {},
 ) {
+    val scheduled = message.sessionId.startsWith("session-task-")
+    val replyTo: ((String) -> Unit)? = if (scheduled) {
+        { text -> onQuote(MessageQuote(message.id, text)) }
+    } else null
+    if (replyTo != null && message.role != ChatRole.User) {
+        Column(verticalArrangement = Arrangement.spacedBy(AnyaSpace.Sm)) {
+            if (message.content.isNotBlank() || (message.sharedFiles.isEmpty() && message.sharedUrls.isEmpty())) {
+                AssistantContent(message, turnUserMessage, onApprovePlan, approvedPlanIds, onOpenDiff, replyTo)
+            }
+            message.sharedFiles.forEach { file ->
+                Column {
+                    SharedFilesBlock(listOf(file), onExportSharedFile, onPreviewSharedImage, onFetchSharedFile)
+                    QuoteButton { replyTo("${file.name} · ${file.path}") }
+                }
+            }
+            message.sharedUrls.forEach { url ->
+                Column {
+                    SharedUrlsBlock(listOf(url), onOpenSharedUrl)
+                    QuoteButton { replyTo("${url.label} · ${url.publicUrl}") }
+                }
+            }
+        }
+        return
+    }
     if (message.sharedFiles.isNotEmpty() || message.sharedUrls.isNotEmpty()) {
         DisableSelection {
             Column(verticalArrangement = Arrangement.spacedBy(AnyaSpace.Sm)) {
@@ -3596,16 +3689,14 @@ private fun MessageBubble(
         contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         if (isUser) {
-            UserBubble(message = message, skills = skills, mcpServers = mcpServers)
+            UserBubble(message = message, skills = skills, mcpServers = mcpServers, replyTo = replyTo)
         } else {
             AssistantContent(
                 message = message,
                 turnUserMessage = turnUserMessage,
                 onApprovePlan = onApprovePlan,
                 approvedPlanIds = approvedPlanIds,
-                foldController = foldController,
                 onOpenDiff = onOpenDiff,
-                onNeedDetail = { MessageDetailRequest.handler(it) },
             )
         }
     }
@@ -3656,10 +3747,12 @@ private fun UserBubble(
     message: ChatMessage,
     skills: List<SkillSummary>,
     mcpServers: List<McpServerSummary>,
+    replyTo: ((String) -> Unit)?,
 ) {
     // Reference images (data URLs / desktop paths) render as thumbnails, not as raw markdown.
     val displayContent = remember(message.content) { stripSoftInjectMarker(message.content) }
-    val extras = remember(displayContent) { parseUserExtras(displayContent) }
+    val (quote, body) = remember(displayContent) { parseMessageQuote(displayContent) }
+    val extras = remember(body) { parseUserExtras(body) }
     val envFence = remember(extras.body) { extractEnvironmentFence(extras.body) }
     val bodyWithoutEnv = remember(extras.body, envFence) {
         if (envFence == null) extras.body
@@ -3684,6 +3777,7 @@ private fun UserBubble(
         extras.imageAnalyses.forEach { analysis ->
             ImageAnalysisCard(block = analysis)
         }
+        if (quote != null) QuotePreview(quote)
         extras.selection?.takeIf { it.isNotBlank() }?.let { selection ->
             SelectionCard(selection = selection, lineCount = extras.selectionLines)
         }
@@ -3734,6 +3828,7 @@ private fun UserBubble(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             MessageCopyButton(text = userContent.text)
+            if (replyTo != null && userContent.text.isNotBlank()) QuoteButton { replyTo(userContent.text) }
             RewindButton(userMessageId = message.id)
             if (message.createdAtEpochMs > 0L) {
                 Text(
@@ -3772,26 +3867,14 @@ private fun RewindButton(userMessageId: String, modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * Bridge for the on-demand detail fetch.
- *
- * The assistant subtree sits several composables below [ChatScreen], so the screen installs its
- * handler here instead of threading the callback through every layer between.
- */
-internal object MessageDetailRequest {
-    var handler: (String) -> Unit = {}
-}
-
 @Composable
 private fun AssistantContent(
     message: ChatMessage,
     turnUserMessage: ChatMessage?,
     onApprovePlan: (String) -> Unit,
     approvedPlanIds: Set<String>,
-    foldController: CompletedFoldController,
     onOpenDiff: (DiffViewRequest) -> Unit = {},
-    /** Fetches a turn's execution process after the user expands it. */
-    onNeedDetail: (String) -> Unit = {},
+    replyTo: ((String) -> Unit)? = null,
 ) {
     // No heavy bubble chrome for assistant turns — plain text on the white canvas.
     Column(
@@ -3799,45 +3882,27 @@ private fun AssistantContent(
         verticalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
     ) {
         val live = message.status == MessageStatus.Streaming || message.status == MessageStatus.Pending
-        val hasWork = message.content.isNotBlank() ||
-            !message.reasoning.isNullOrBlank() ||
-            message.toolActivities.isNotEmpty()
         val turnStartedAt = turnUserMessage?.createdAtEpochMs?.takeIf { it > 0 }
-        if (hasWork) {
-            // Same structure as the desktop: chronological while live; once done, thinking +
-            // tools fold under "已完成" and images + the reply stay open.
-            DisableSelection {
-                AgentWorkDetails(
-                    message = message,
-                    foldExpanded = foldController.isExpanded(message.id),
-                    onFoldExpandedChange = { foldController.setExpanded(message.id, it) },
-                    onOpenDiff = onOpenDiff,
-                    detailOmitted = message.detailOmitted,
-                    onNeedDetail = { onNeedDetail(message.id) },
-                )
+        val reply = remember(message) { replyText(message) }
+        if (replyTo != null && reply.isNotBlank()) {
+            Surface(shape = RoundedCornerShape(17.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) { AssistantReply(message, reply) }
             }
+            QuoteButton { replyTo(reply) }
+        } else {
+            AssistantReply(message, reply)
         }
-        val statusLabel = activityLabel(message, hasDuration = turnStartedAt != null)
-        if (statusLabel != null) {
-            val drawing = message.toolActivities.lastOrNull { it.status == "running" }
-                ?.let { isGeneratedImageActivity(it) } == true
-            DisableSelection { AssistantActivityIndicator(label = statusLabel, drawing = drawing) }
-        } else if (!hasWork && live && turnStartedAt == null) {
-            Text(
-                text = "…",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        if (live) {
+            DisableSelection { AssistantActivityIndicator(label = stringResource(R.string.chat_processing), drawing = false) }
         }
-        DisableSelection {
+        if (!live) DisableSelection {
             TurnFooter(
                 message = message,
                 turnStartedAtEpochMs = turnStartedAt,
-                turnUserMessage = turnUserMessage,
-                copyButton = { MessageCopyButton(text = message.content) },
+                copyButton = { MessageCopyButton(text = reply) },
             )
         }
-        if (message.planTasks.isNotEmpty()) {
+        if (!live && message.planTasks.isNotEmpty()) {
             DisableSelection {
                 PlanCard(
                     tasks = message.planTasks,
@@ -3847,7 +3912,7 @@ private fun AssistantContent(
                 )
             }
         }
-        if (message.codeChanges.isNotEmpty()) {
+        if (!live && message.codeChanges.isNotEmpty()) {
             DisableSelection {
                 CodeChangesCard(
                     changes = message.codeChanges,

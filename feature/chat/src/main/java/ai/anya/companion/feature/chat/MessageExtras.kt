@@ -83,7 +83,7 @@ internal fun shouldFoldSoftInject(text: String): Boolean =
 
 @Composable
 internal fun SoftInjectCard(content: String) {
-    val text = stripSoftInjectMarker(content)
+    val (quote, text) = remember(content) { parseMessageQuote(stripSoftInjectMarker(content)) }
     val needsFold = remember(text) { shouldFoldSoftInject(text) }
     var expanded by remember(text) { mutableStateOf(false) }
     val haptics = rememberAnyaHaptics()
@@ -105,6 +105,7 @@ internal fun SoftInjectCard(content: String) {
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (quote != null) QuotePreview(quote)
             Text(
                 text = text.ifBlank { "…" },
                 style = MaterialTheme.typography.bodyMedium,

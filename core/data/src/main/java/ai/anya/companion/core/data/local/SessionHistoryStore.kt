@@ -1,202 +1,170 @@
 package ai.anya.companion.core.data.local
 
 import android.content.Context
+import android.util.AtomicFile
 import ai.anya.companion.core.common.di.IoDispatcher
 import ai.anya.companion.core.model.session.ChatMessage
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.io.FileNotFoundException
+import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import timber.log.Timber
 
-private val Context.sessionHistoryDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "anya_session_history",
-)
+@kotlinx.serialization.Serializable
+public data class HistoryPage(val messages: List<ChatMessage>, val hasMore: Boolean)
 
-@Serializable
-private data class SessionHistoryIndexEntry(
-    val lastUsedAt: Long,
-    val sizeBytes: Long,
-)
-
-/**
- * On-disk cache of `session.history` payloads, so a long session can paint immediately.
- *
- * Desktop history arrives as a single full payload, so opening a big session used to show nothing
- * until the whole round trip plus decode finished. One JSON file per session keeps the read cheap,
- * and a small preference index records recency + size for LRU eviction. Bounded by
- * [MAX_SESSIONS] / [MAX_SESSION_BYTES] / [MAX_TOTAL_BYTES]; anything over budget is not cached.
- */
+/** Durable, atomically replaced transcripts, partitioned by paired desktop. */
 @Singleton
+@OptIn(ExperimentalSerializationApi::class)
 public class SessionHistoryStore @Inject constructor(
     @ApplicationContext private val context: Context,
     private val json: Json,
+    private val credentials: CredentialStore,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
-    private val dataStore = context.sessionHistoryDataStore
-    private val historyDir: File
-        get() = File(context.filesDir, DIR_NAME).also { it.mkdirs() }
-
-    /** Cached history for [sessionId], or null when nothing usable is stored. */
-    public suspend fun load(sessionId: String): List<ChatMessage>? = withContext(ioDispatcher) {
-        val file = fileFor(sessionId)
-        if (!file.exists()) return@withContext null
-        val light = runCatching {
-            json.decodeFromString<List<ChatMessage>>(file.readText())
-        }.onFailure { error ->
-            Timber.w(error, "chat history cache read failed for %s", sessionId)
-            file.delete()
-        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return@withContext null
-        // Turns the user already expanded are cached in full; put that detail back on top.
-        val detail = readDetail(sessionId) ?: return@withContext light
-        light.map { message -> detail[message.id] ?: message }
+    private val mutex = Mutex()
+    private val root = File(context.filesDir, "chat_history")
+    private fun file(owner: String, session: String, detail: Boolean = false): AtomicFile {
+        val suffix = if (detail) ".detail.json" else ".json"
+        return AtomicFile(File(File(root, hash(owner)), hash(session) + suffix))
     }
 
-    /** Every cached session, keyed by session id — used by local search fallbacks. */
-    public suspend fun loadAll(): Map<String, List<ChatMessage>> =
-        index().keys.mapNotNull { sessionId -> load(sessionId)?.let { sessionId to it } }.toMap()
+    private fun hash(value: String): String =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
-    /**
-     * Writes [messages] as the cache for [sessionId]. Empty or oversized payloads drop the cached
-     * copy instead of storing it, and the index is always kept in sync.
-     */
-    public suspend fun save(sessionId: String, messages: List<ChatMessage>) {
-        val body = withContext(ioDispatcher) {
-            runCatching { json.encodeToString(messages) }.getOrNull()
-        }
-        val sizeBytes = body?.toByteArray()?.size?.toLong() ?: 0L
-        if (body == null || messages.isEmpty() || sizeBytes > MAX_SESSION_BYTES) {
-            Timber.d("chat history not cached for %s (%d bytes)", sessionId, sizeBytes)
-            remove(sessionId)
-            return
-        }
-        withContext(ioDispatcher) {
-            runCatching { fileFor(sessionId).writeText(body) }
-                .onFailure { error -> Timber.w(error, "chat history cache write failed for %s", sessionId) }
-        }
-        persistIndex(
-            index() + (sessionId to SessionHistoryIndexEntry(System.currentTimeMillis(), sizeBytes)),
-        )
-        evictIfNeeded()
+    private fun read(file: AtomicFile): List<ChatMessage>? = try {
+        file.openRead().use { json.decodeFromStream<List<ChatMessage>>(it) }
+    } catch (_: FileNotFoundException) {
+        null
+    } catch (error: Exception) {
+        Timber.w(error, "Could not read local chat history")
+        null
     }
 
-    /**
-     * Writes the full projection of [messages] — a turn the user expanded — beside the light
-     * snapshot, so a later light refresh cannot drop detail the user already waited for.
-     */
-    public suspend fun saveDetail(sessionId: String, messages: List<ChatMessage>) {
-        if (messages.isEmpty()) return
-        withContext(ioDispatcher) {
-            val merged = readDetail(sessionId).orEmpty() + messages.associateBy { it.id }
-            val body = runCatching { json.encodeToString(merged.values.toList()) }.getOrNull()
-            val sizeBytes = body?.toByteArray()?.size?.toLong() ?: 0L
-            if (body == null || sizeBytes > MAX_DETAIL_BYTES) {
-                Timber.d("chat detail not cached for %s (%d bytes)", sessionId, sizeBytes)
-                return@withContext
+    private fun write(file: AtomicFile, messages: List<ChatMessage>) {
+        val stream = file.startWrite()
+        try {
+            json.encodeToStream(messages, stream)
+            file.finishWrite(stream)
+        } catch (error: Throwable) {
+            file.failWrite(stream)
+            throw error
+        }
+    }
+
+    private fun pages(owner: String, session: String) = File(file(owner, session).baseFile.parentFile, hash(session) + ".pages")
+
+    private fun pageFile(owner: String, session: String, before: String?) =
+        AtomicFile(File(pages(owner, session), before?.let(::hash) ?: "latest"))
+
+    private fun readPage(file: AtomicFile): HistoryPage? = try {
+        file.openRead().use { json.decodeFromStream<HistoryPage>(it) }
+    } catch (_: FileNotFoundException) {
+        null
+    } catch (error: Exception) {
+        Timber.w(error, "Could not read local chat page")
+        null
+    }
+
+    private fun writePage(file: AtomicFile, page: HistoryPage) {
+        val stream = file.startWrite()
+        try {
+            json.encodeToStream(page, stream)
+            file.finishWrite(stream)
+        } catch (error: Throwable) {
+            file.failWrite(stream)
+            throw error
+        }
+    }
+
+    private suspend fun migrate(owner: String, session: String) {
+        val scoped = file(owner, session)
+        val safe = session.filter { it.isLetterOrDigit() || it in "-_." }.take(96)
+        val legacy = AtomicFile(File(root, "$safe.json"))
+        val source = when {
+            scoped.baseFile.exists() -> scoped
+            legacy.baseFile.exists() && credentials.rosterFlow.first().devices.singleOrNull()?.rosterKey() == owner -> legacy
+            else -> return
+        }
+        val rows = read(source)?.takeIf { list -> list.all { it.sessionId == session } } ?: return
+        val details = read(if (source == legacy) AtomicFile(File(root, "$safe.detail.json")) else file(owner, session, true))
+            ?.associateBy { it.id }.orEmpty()
+        // Commit the latest page last so interrupted migrations can be retried.
+        var start = 0
+        while (start < rows.size) {
+            val end = if (start == 0 && rows.size % 40 != 0) rows.size % 40 else minOf(start + 40, rows.size)
+            val chunk = rows.subList(start, end).map { row ->
+                details[row.id]?.takeIf { it.content == row.content && it.historyRevision == row.historyRevision } ?: row
             }
-            runCatching { detailFileFor(sessionId).writeText(body) }
-                .onFailure { error -> Timber.w(error, "chat detail cache write failed for %s", sessionId) }
+            writePage(pageFile(owner, session, rows.getOrNull(end)?.id), HistoryPage(chunk, start > 0))
+            start = end
         }
+        source.delete()
     }
 
-    /** Detail overlay for [sessionId], keyed by message id. */
-    public suspend fun loadDetail(sessionId: String): Map<String, ChatMessage>? =
-        withContext(ioDispatcher) { readDetail(sessionId) }
-
-    /** Refreshes recency without rewriting the payload, so cache hits survive LRU. */
-    public suspend fun touch(sessionId: String) {
-        val entries = index()
-        val entry = entries[sessionId] ?: return
-        persistIndex(entries + (sessionId to entry.copy(lastUsedAt = System.currentTimeMillis())))
-    }
-
-    public suspend fun remove(sessionId: String) {
+    public suspend fun loadPage(owner: String, session: String, before: String? = null): HistoryPage? =
         withContext(ioDispatcher) {
-            fileFor(sessionId).delete()
-            detailFileFor(sessionId).delete()
+            if (owner.isEmpty()) return@withContext null
+            mutex.withLock {
+                val target = pageFile(owner, session, before)
+                if (before == null && !target.baseFile.exists()) migrate(owner, session)
+                val page = readPage(target) ?: return@withLock null
+                page.copy(messages = page.messages.map { row ->
+                    val detail = AtomicFile(File(pages(owner, session), hash(row.id) + ".detail"))
+                    if (!detail.baseFile.exists()) row else read(detail)?.singleOrNull()
+                        ?.takeIf { it.historyRevision == row.historyRevision && it.content == row.content } ?: row
+                })
+            }
         }
-        persistIndex(index() - sessionId)
-    }
 
-    public suspend fun clear() {
-        withContext(ioDispatcher) { historyDir.listFiles()?.forEach { it.delete() } }
-        persistIndex(emptyMap())
-    }
-
-    private suspend fun index(): Map<String, SessionHistoryIndexEntry> =
-        dataStore.data.first()[KEY_INDEX]?.let { raw ->
-            runCatching { json.decodeFromString<Map<String, SessionHistoryIndexEntry>>(raw) }.getOrNull()
-        } ?: emptyMap()
-
-    private suspend fun persistIndex(entries: Map<String, SessionHistoryIndexEntry>) {
-        dataStore.edit { prefs -> prefs[KEY_INDEX] = json.encodeToString(entries) }
-    }
-
-    /** Drops least-recently-used sessions until both the count and total-size budgets hold. */
-    private suspend fun evictIfNeeded() {
-        val entries = index()
-        val kept = LinkedHashMap<String, SessionHistoryIndexEntry>()
-        var total = 0L
-        entries.entries.sortedByDescending { it.value.lastUsedAt }.forEach { (sessionId, entry) ->
-            if (kept.size >= MAX_SESSIONS || total + entry.sizeBytes > MAX_TOTAL_BYTES) {
-                withContext(ioDispatcher) {
-                    fileFor(sessionId).delete()
-                    detailFileFor(sessionId).delete()
+    public suspend fun savePage(owner: String, session: String, before: String?, page: HistoryPage) =
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                val target = pageFile(owner, session, before)
+                val previous = readPage(target)
+                if (page == previous) return@withLock
+                // If the window advanced, keep the displaced prefix reachable from its new cursor.
+                val first = page.messages.firstOrNull()?.id
+                if (page.hasMore && previous != null && first != null) {
+                    val overlap = previous.messages.indexOfFirst { it.id == first }
+                    if (overlap > 0) writePage(pageFile(owner, session, first),
+                        HistoryPage(previous.messages.take(overlap), previous.hasMore))
                 }
-            } else {
-                kept[sessionId] = entry
-                total += entry.sizeBytes
+                writePage(target, page)
             }
         }
-        if (kept.size != entries.size) persistIndex(kept)
+
+    public suspend fun saveDetail(owner: String, session: String, messages: List<ChatMessage>) {
+        if (owner.isEmpty() || messages.isEmpty()) return
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                for (message in messages) {
+                    val target = AtomicFile(File(pages(owner, session), hash(message.id) + ".detail"))
+                    write(target, listOf(message))
+                }
+            }
+        }
     }
 
-    private fun fileFor(sessionId: String): File = File(historyDir, "${safeName(sessionId)}.json")
-
-    /** Detail overlay: same name plus `.detail`, holding only turns the user actually expanded. */
-    private fun detailFileFor(sessionId: String): File =
-        File(historyDir, "${safeName(sessionId)}.detail.json")
-
-    private fun readDetail(sessionId: String): Map<String, ChatMessage>? {
-        val file = detailFileFor(sessionId)
-        if (!file.exists()) return null
-        return runCatching {
-            json.decodeFromString<List<ChatMessage>>(file.readText()).associateBy { it.id }
-        }.onFailure { error ->
-            Timber.w(error, "chat detail cache read failed for %s", sessionId)
-            file.delete()
-        }.getOrNull()?.takeIf { it.isNotEmpty() }
-    }
-
-    /** Session ids come from the desktop; strip anything that could escape the cache directory. */
-    private fun safeName(sessionId: String): String {
-        val cleaned = sessionId
-            .filter { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }
-            .take(MAX_NAME_CHARS)
-        return if (cleaned.isEmpty() || cleaned.all { it == '.' }) "session" else cleaned
-    }
-
-    private companion object {
-        const val DIR_NAME = "chat_history"
-        const val MAX_SESSIONS = 20
-        const val MAX_NAME_CHARS = 96
-        const val MAX_SESSION_BYTES = 4L * 1024L * 1024L
-        const val MAX_TOTAL_BYTES = 32L * 1024L * 1024L
-        /** Expanded-turn detail is much heavier than the light snapshot, hence its own budget. */
-        const val MAX_DETAIL_BYTES = 8L * 1024L * 1024L
-
-        val KEY_INDEX = stringPreferencesKey("history_index_v1")
+    public suspend fun remove(owner: String, session: String) {
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                pages(owner, session).listFiles()?.forEach { it.delete() }
+                pages(owner, session).delete()
+                file(owner, session).delete()
+                file(owner, session, true).delete()
+            }
+        }
     }
 }

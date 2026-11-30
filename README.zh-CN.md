@@ -21,7 +21,7 @@
 
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square" />
-  <img alt="release" src="https://img.shields.io/badge/version-v0.3.0-4D6BFE?style=flat-square" />
+  <img alt="release" src="https://img.shields.io/badge/version-v0.3.4-4D6BFE?style=flat-square" />
   <img alt="stack" src="https://img.shields.io/badge/Compose%20%2B%20Hilt%20%2B%20OkHttp-black?style=flat-square" />
 </p>
 
@@ -41,13 +41,14 @@
 | **对话**     | 与电脑同一批会话：发送、流式回复、取消，切换 Ask / Agent / Plan / Image。插件会话与子代理线程留在桌面。 |
 | **审批**     | 工具允许一次 / 本会话 / 拒绝，以及 `ask_user` 与计划批准卡。                             |
 | **权限范围** | 只读 / 工作区写入 / 完全访问；启用完全访问前再次确认。 |
-| **代码读取** | 展开工具活动查看读取快照；支持核对当前文件，变化时保留快照。 |
+| **定时任务** | 在首页的「定时任务」标签查看桌面定时任务生成的对话。 |
+| **任务结果** | 在手机上查看回复，在桌面查看执行步骤。点按完成通知可打开对应回复，交付的文件可在「收件 → 结果」下载。 |
 | **文件**     | 手机附件分片上传（上限 500MB）；点桌面分享卡片分片下载。断线期间错过的分享会在重连后补上。 |
 | **可达性**   | 同一 Wi-Fi 走局域网 `ws://`；外出走 Cloudflare 隧道 `wss://`。长时间没有入站数据的连接会被断开并重拨。 |
 
 **文档：** [架构](./docs/ARCHITECTURE.zh-CN.md) · [发布](./docs/release.zh-CN.md) · [更新日志](./CHANGELOG.zh-CN.md) · [索引](./docs/README.zh-CN.md)
 
-桌面必须已开启 Remote Gateway。Companion **不会**自己去调模型服务商。
+配对桌面版 Anya v0.3.1 并开启 Remote Gateway 后，任务文件和完成提醒会发回提出请求的那台手机。[v0.3.4 发布说明](./release/v0.3.4.md)
 
 ---
 

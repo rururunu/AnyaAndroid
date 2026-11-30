@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="sessions_search_archived">Search archived chats</string>
+    <string name="sessions_search_retry">Message search failed. Tap to retry.</string>
     <string name="sessions_ask">Ask</string>
     <string name="sessions_workspace">Workspace</string>
+    <string name="sessions_scheduled">Scheduled</string>
+    <string name="sessions_scheduled_empty_title">No scheduled task chats</string>
+    <string name="sessions_scheduled_empty_subtitle">Chats created by scheduled tasks on your desktop appear here.</string>
     <string name="sessions_search">Search chats</string>
     <string name="sessions_search_hint">Title or message text</string>
     <string name="sessions_search_clear">Clear</string>
@@ -46,4 +51,13 @@
     <string name="sessions_search_empty_subtitle">Try a different keyword</string>
     <string name="sessions_match_title">Title</string>
     <string name="sessions_match_message">Message</string>
+    <string name="sessions_archived_workspaces_empty">No archived workspaces</string>
+    <string name="sessions_expand_workspace">Expand workspace</string>
+    <string name="sessions_collapse_workspace">Collapse workspace</string>
+    <string name="sessions_restore_named_workspace">Restore workspace %1$s</string>
+    <string name="sessions_restore_named_chat">Restore chat %1$s</string>
+    <plurals name="sessions_archived_workspace_chats">
+        <item quantity="one">%d archived chat</item>
+        <item quantity="other">%d archived chats</item>
+    </plurals>
 </resources>

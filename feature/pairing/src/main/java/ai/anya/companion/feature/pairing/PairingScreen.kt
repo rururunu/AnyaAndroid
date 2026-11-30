@@ -1,11 +1,13 @@
 package ai.anya.companion.feature.pairing
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,52 +16,66 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import ai.anya.companion.core.designsystem.component.AnyaPrimaryButton
-import ai.anya.companion.core.designsystem.component.AnyaScreen
-import ai.anya.companion.core.designsystem.component.AnyaSurfaceCard
-import ai.anya.companion.core.designsystem.component.AnyaTopBar
+import ai.anya.companion.core.designsystem.component.GroupedCard
+import ai.anya.companion.core.designsystem.component.GroupedDivider
+import ai.anya.companion.core.designsystem.component.GroupedNavigationRow
+import ai.anya.companion.core.designsystem.component.GroupedPageScaffold
+import ai.anya.companion.core.designsystem.component.GroupedPageTitle
 import ai.anya.companion.core.designsystem.haptic.rememberAnyaHaptics
-import ai.anya.companion.core.designsystem.theme.AnyaColors
 import ai.anya.companion.core.designsystem.theme.AnyaSpace
 import ai.anya.companion.core.model.protocol.HostDisplayName
+
+private enum class PairingPage { Start, Manual, Link, Confirm }
 
 @Composable
 public fun PairingRoute(
@@ -87,7 +103,6 @@ public fun PairingRoute(
         onSchemeChange = viewModel::onSchemeChange,
         onScanResult = { viewModel.applyPairLink(it, autoSubmit = false) },
         onSubmit = viewModel::submit,
-        onCameraDenied = viewModel::onCameraPermissionDenied,
     )
 }
 
@@ -105,318 +120,230 @@ public fun PairingScreen(
     onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val focus = LocalFocusManager.current
     val haptic = rememberAnyaHaptics()
-    var scanning by remember { mutableStateOf(false) }
-    var linkOpen by remember { mutableStateOf(false) }
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf(PairingPage.Start) }
+    var manualParent by rememberSaveable { mutableStateOf(PairingPage.Start) }
     var pairLink by remember { mutableStateOf("") }
     var invalidLink by remember { mutableStateOf(false) }
-    var manualOpen by remember {
-        mutableStateOf(state.host.isNotBlank() || state.token.isNotBlank())
+    var cameraDenied by rememberSaveable { mutableStateOf(false) }
+
+    fun openManual(parent: PairingPage = PairingPage.Start) {
+        cameraDenied = false
+        manualParent = parent
+        page = PairingPage.Manual
     }
+    fun back() {
+        cameraDenied = false
+        focus.clearFocus()
+        page = if (page == PairingPage.Manual) manualParent else PairingPage.Start
+    }
+    fun submit() {
+        cameraDenied = false
+        focus.clearFocus()
+        onSubmit()
+    }
+    fun receiveCode(raw: String) {
+        focus.clearFocus()
+        onScanResult(raw)
+        if (parsePairLink(raw) != null) {
+            page = PairingPage.Confirm
+        } else if (bareScannedToken(raw) != null) {
+            openManual()
+        }
+    }
+
     val cameraPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
+            cameraDenied = false
             scanning = true
         } else {
-            haptic.error()
             onCameraDenied()
-            manualOpen = true
+            openManual()
+            cameraDenied = true
+            haptic.error()
         }
     }
-
-    LaunchedEffect(state.error) {
-        if (state.error != null) haptic.error()
-    }
-    LaunchedEffect(state.info) {
-        if (!state.info.isNullOrBlank() && state.error == null) haptic.tick()
-    }
-    LaunchedEffect(state.token, state.host, state.info) {
-        if (state.token.isNotBlank() && state.host.isBlank()) {
-            manualOpen = true
+    if (cameraDenied) {
+        LifecycleResumeEffect(Unit) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                cameraDenied = false
+            }
+            onPauseOrDispose { }
         }
+    }
+    LaunchedEffect(state.error, state.info) {
+        when {
+            state.error != null -> haptic.error()
+            !state.info.isNullOrBlank() -> haptic.tick()
+            else -> Unit
+        }
+    }
+    // An incoming system pairing link can submit directly before a page has been chosen.
+    LaunchedEffect(state.isSubmitting) {
+        if (state.isSubmitting && page == PairingPage.Start) page = PairingPage.Confirm
     }
 
     if (scanning) {
         QrScanScreen(
-            onResult = { payload ->
+            onResult = { raw ->
                 scanning = false
-                haptic.success()
-                onScanResult(payload)
+                receiveCode(raw)
             },
             onCancel = { scanning = false },
+            onManualEntry = { scanning = false; openManual() },
         )
         return
     }
+    BackHandler(enabled = page != PairingPage.Start && !state.isSubmitting, onBack = ::back)
 
-    val headline = when {
-        state.replaceDeviceId != null -> stringResource(R.string.pairing_title_repair)
-        onBack != null -> stringResource(R.string.pairing_title_add)
-        else -> stringResource(R.string.pairing_title)
-    }
-
-    AnyaScreen(
-        topBar = {
-            AnyaTopBar(
-                title = headline,
-                subtitle = stringResource(R.string.pairing_top_subtitle),
-                showBrand = true,
-                navigationIcon = if (onBack != null) {
-                    {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.pairing_close),
-                            )
-                        }
-                    }
-                } else {
-                    null
-                },
-            )
-        },
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+    val title = stringResource(when (page) {
+        PairingPage.Manual -> R.string.pairing_manual
+        PairingPage.Link -> R.string.pairing_link
+        PairingPage.Confirm -> R.string.pairing_confirm
+        PairingPage.Start -> when {
+            state.replaceDeviceId != null -> R.string.pairing_title_repair
+            onBack != null -> R.string.pairing_title_add
+            else -> R.string.pairing_title
+        }
+    })
+    GroupedPageScaffold(title = title, onBack = when {
+        state.isSubmitting -> onBack
+        page != PairingPage.Start -> ::back
+        else -> onBack
+    }) {
+        if (state.isSubmitting) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = AnyaSpace.Screen, vertical = AnyaSpace.Lg),
-                verticalArrangement = Arrangement.spacedBy(AnyaSpace.Xl),
+                Modifier.fillMaxSize().padding(AnyaSpace.Screen).semantics { liveRegion = LiveRegionMode.Polite },
+                verticalArrangement = Arrangement.spacedBy(AnyaSpace.Lg, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(AnyaSpace.Sm)) {
-                    Text(
-                        text = headline,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = stringResource(R.string.pairing_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                AnyaField(
-                    value = state.displayName,
-                    onValueChange = onDisplayNameChange,
-                    label = stringResource(R.string.pairing_display_name),
-                    supportingText = stringResource(
-                        R.string.pairing_display_name_hint,
-                        state.displayName.length,
-                        HostDisplayName.MAX_LENGTH,
-                    ),
-                )
-
-                Surface(
-                    onClick = {
-                        if (state.isSubmitting) return@Surface
-                        haptic.tick()
-                        val granted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.CAMERA,
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) {
-                            scanning = true
-                        } else {
-                            cameraPermission.launch(Manifest.permission.CAMERA)
-                        }
-                    },
-                    enabled = !state.isSubmitting,
-                    shape = RoundedCornerShape(AnyaSpace.CardRadius),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    contentColor = MaterialTheme.colorScheme.background,
+                CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+                Text(if (state.host.isBlank()) stringResource(R.string.pairing_connecting)
+                    else stringResource(R.string.pairing_connecting_host, state.host))
+            }
+        } else key(page) {
+            val scroll = rememberScrollState()
+            LaunchedEffect(state.error) { if (state.error != null) scroll.scrollTo(0) }
+            Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
+                Column(
+                    modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth().verticalScroll(scroll)
+                        .padding(horizontal = AnyaSpace.Lg).padding(top = AnyaSpace.Lg, bottom = AnyaSpace.Xxxl),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Md),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.QrCode2,
-                                contentDescription = null,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.pairing_scan),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = stringResource(R.string.pairing_scan_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
-                            )
-                        }
-                    }
-                }
-
-                androidx.compose.material3.OutlinedButton(
-                    onClick = { linkOpen = !linkOpen },
-                    enabled = !state.isSubmitting,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.pairing_link))
-                }
-                AnimatedVisibility(visible = linkOpen) {
-                    AnyaSurfaceCard {
-                        AnyaField(
-                            value = pairLink,
-                            onValueChange = {
-                                pairLink = it
-                                invalidLink = false
-                            },
-                            label = stringResource(R.string.pairing_link_input),
+                    GroupedPageTitle(title)
+                    Spacer(Modifier.height(AnyaSpace.Lg))
+                    if (page == PairingPage.Manual && cameraDenied) {
+                        Text(
+                            stringResource(R.string.pairing_camera_denied),
+                            Modifier.padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
                         )
-                        if (invalidLink) {
-                            FeedbackBanner(text = stringResource(R.string.pairing_link_invalid), danger = true)
+                        TextButton(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null)))
+                        }) { Text(stringResource(R.string.pairing_permission_settings)) }
+                    }
+                    val feedback = state.error ?: state.info
+                    if (!feedback.isNullOrBlank() && (state.error != null || page != PairingPage.Start)) {
+                        Text(
+                            feedback, Modifier.padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                            color = if (state.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Spacer(Modifier.height(AnyaSpace.Lg))
+                    }
+                    when (page) {
+                        PairingPage.Start -> {
+                            Text(
+                                stringResource(R.string.pairing_subtitle), Modifier.padding(horizontal = 4.dp),
+                                style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(AnyaSpace.Xl))
+                            Button(
+                                onClick = {
+                                    haptic.tick()
+                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                        scanning = true
+                                    } else {
+                                        cameraPermission.launch(Manifest.permission.CAMERA)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                                shape = RoundedCornerShape(AnyaSpace.ControlRadius),
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.QrCodeScanner, null)
+                                    Text(stringResource(R.string.pairing_scan), style = MaterialTheme.typography.titleMedium)
+                                }
+                            }
+                            Spacer(Modifier.height(AnyaSpace.Xl))
+                            GroupedCard {
+                                GroupedNavigationRow(stringResource(R.string.pairing_link), { page = PairingPage.Link }, icon = Icons.Rounded.Link)
+                                GroupedDivider()
+                                GroupedNavigationRow(stringResource(R.string.pairing_manual), { openManual() }, icon = Icons.Rounded.Keyboard)
+                            }
                         }
-                        AnyaPrimaryButton(
-                            text = stringResource(R.string.pairing_link_parse),
-                            enabled = pairLink.isNotBlank() && !state.isSubmitting,
-                            onClick = {
+                        PairingPage.Link -> {
+                            fun parse() {
                                 if (parsePairLink(pairLink) == null) {
                                     invalidLink = true
                                 } else {
-                                    onScanResult(pairLink)
+                                    receiveCode(pairLink)
                                     pairLink = ""
-                                    linkOpen = false
-                                    manualOpen = true
+                                    invalidLink = false
                                 }
-                            },
-                        )
-                    }
-                }
-
-                if (state.error != null) {
-                    FeedbackBanner(
-                        text = state.error,
-                        danger = true,
-                    )
-                } else if (!state.info.isNullOrBlank()) {
-                    FeedbackBanner(
-                        text = state.info.orEmpty(),
-                        danger = false,
-                    )
-                }
-
-                Surface(
-                    onClick = { manualOpen = !manualOpen },
-                    shape = RoundedCornerShape(AnyaSpace.CardRadius),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.pairing_manual),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            imageVector = if (manualOpen) {
-                                Icons.Rounded.ExpandLess
-                            } else {
-                                Icons.Rounded.ExpandMore
-                            },
-                            contentDescription = if (manualOpen) {
-                                stringResource(R.string.pairing_collapse)
-                            } else {
-                                stringResource(R.string.pairing_expand)
-                            },
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                AnimatedVisibility(visible = manualOpen) {
-                    AnyaSurfaceCard {
-                        AnyaField(
-                            value = state.host,
-                            onValueChange = onHostChange,
-                            label = stringResource(R.string.pairing_host),
-                        )
-                        AnyaField(
-                            value = state.port,
-                            onValueChange = onPortChange,
-                            label = stringResource(R.string.pairing_port),
-                        )
-                        SchemePicker(
-                            scheme = state.scheme,
-                            onSchemeChange = onSchemeChange,
-                            enabled = !state.isSubmitting,
-                        )
-                        AnyaField(
-                            value = state.token,
-                            onValueChange = onTokenChange,
-                            label = stringResource(R.string.pairing_token),
-                        )
-                    }
-                }
-
-                AnyaPrimaryButton(
-                    text = if (state.isSubmitting) {
-                        stringResource(R.string.pairing_submitting)
-                    } else if (state.replaceDeviceId != null) {
-                        stringResource(R.string.pairing_submit_repair)
-                    } else {
-                        stringResource(R.string.pairing_submit)
-                    },
-                    onClick = {
-                        haptic.tick()
-                        onSubmit()
-                    },
-                    enabled = !state.isSubmitting,
-                )
-
-                Spacer(modifier = Modifier.height(AnyaSpace.Xxxl))
-            }
-
-            if (state.isSubmitting) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.92f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(AnyaSpace.Lg),
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(36.dp),
-                            strokeWidth = 3.dp,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Text(
-                            text = if (state.host.isNotBlank()) {
-                                stringResource(R.string.pairing_connecting_host, state.host)
-                            } else {
-                                stringResource(R.string.pairing_connecting)
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                            }
+                            GroupedCard {
+                                PairingField(pairLink, {
+                                    pairLink = it
+                                    invalidLink = false
+                                }, stringResource(R.string.pairing_link_input), keyboardType = KeyboardType.Uri,
+                                    onDone = ::parse, isError = invalidLink)
+                            }
+                            if (invalidLink) {
+                                Text(stringResource(R.string.pairing_link_invalid),
+                                    Modifier.padding(start = 4.dp, top = AnyaSpace.Sm).semantics { liveRegion = LiveRegionMode.Polite },
+                                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.height(AnyaSpace.Xl))
+                            AnyaPrimaryButton(stringResource(R.string.pairing_link_parse), ::parse, enabled = pairLink.isNotBlank())
+                        }
+                        PairingPage.Manual, PairingPage.Confirm -> {
+                            val manual = page == PairingPage.Manual
+                            val canSubmit = state.host.isNotBlank() && normalizePairingToken(state.token).isNotBlank()
+                            GroupedCard {
+                                if (manual) {
+                                    PairingField(state.host, onHostChange, stringResource(R.string.pairing_host), KeyboardType.Uri)
+                                    GroupedDivider()
+                                    PairingField(state.port, onPortChange, stringResource(R.string.pairing_port), KeyboardType.Number)
+                                    GroupedDivider()
+                                    SchemePicker(state.scheme, onSchemeChange)
+                                    GroupedDivider()
+                                    PairingField(state.token, onTokenChange, stringResource(R.string.pairing_token), KeyboardType.Ascii)
+                                    GroupedDivider()
+                                } else {
+                                    GroupedNavigationRow(
+                                        title = stringResource(R.string.pairing_host), detail = state.host,
+                                        onClick = { openManual(PairingPage.Confirm) },
+                                    )
+                                    GroupedDivider()
+                                }
+                                PairingField(
+                                    state.displayName, onDisplayNameChange, stringResource(R.string.pairing_display_name),
+                                    supportingText = stringResource(R.string.pairing_display_name_hint, state.displayName.length, HostDisplayName.MAX_LENGTH),
+                                    onDone = { if (canSubmit) submit() else focus.clearFocus() },
+                                )
+                            }
+                            Spacer(Modifier.height(AnyaSpace.Xl))
+                            AnyaPrimaryButton(
+                                stringResource(if (state.replaceDeviceId == null) R.string.pairing_submit else R.string.pairing_submit_repair),
+                                ::submit, enabled = canSubmit,
+                            )
+                        }
                     }
                 }
             }
@@ -425,64 +352,17 @@ public fun PairingScreen(
 }
 
 @Composable
-private fun FeedbackBanner(text: String, danger: Boolean) {
-    val bg = if (danger) {
-        AnyaColors.Danger.copy(alpha = 0.12f)
-    } else {
-        AnyaColors.Info.copy(alpha = 0.12f)
-    }
-    val fg = if (danger) AnyaColors.Danger else AnyaColors.Info
-    Surface(
-        shape = RoundedCornerShape(AnyaSpace.ControlRadius),
-        color = bg,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-    ) {
-        Text(
-            text = text,
-            color = fg,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        )
-    }
-}
-
-@Composable
-private fun SchemePicker(
-    scheme: String,
-    onSchemeChange: (String) -> Unit,
-    enabled: Boolean,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(AnyaSpace.Sm)) {
-        Text(
-            text = stringResource(R.string.pairing_scheme),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
-        ) {
-            listOf(
-                "ws" to stringResource(R.string.pairing_scheme_lan),
-                "wss" to stringResource(R.string.pairing_scheme_wan),
-            ).forEach { (value, label) ->
-                val selected = scheme.equals(value, ignoreCase = true)
+private fun SchemePicker(scheme: String, onSchemeChange: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = AnyaSpace.Lg, vertical = AnyaSpace.Sm)) {
+        Text(stringResource(R.string.pairing_scheme), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Sm)) {
+            listOf("ws" to R.string.pairing_scheme_lan, "wss" to R.string.pairing_scheme_wan).forEach { (value, label) ->
                 FilterChip(
-                    selected = selected,
-                    onClick = { onSchemeChange(value) },
-                    enabled = enabled,
-                    label = {
-                        Text(
-                            text = label,
-                            modifier = Modifier.widthIn(min = 72.dp),
-                        )
-                    },
+                    selected = scheme.equals(value, ignoreCase = true), onClick = { onSchemeChange(value) },
+                    label = { Text(stringResource(label)) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.onBackground,
-                        selectedLabelColor = MaterialTheme.colorScheme.background,
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                     ),
                 )
             }
@@ -491,25 +371,24 @@ private fun SchemePicker(
 }
 
 @Composable
-private fun AnyaField(
+private fun PairingField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
+    keyboardType: KeyboardType = KeyboardType.Text,
     supportingText: String? = null,
+    onDone: (() -> Unit)? = null,
+    isError: Boolean = false,
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text(label) },
-        supportingText = supportingText?.let { { Text(it) } },
-        singleLine = true,
-        shape = RoundedCornerShape(AnyaSpace.ControlRadius),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = MaterialTheme.colorScheme.primary,
-            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-            focusedContainerColor = MaterialTheme.colorScheme.background,
-            unfocusedContainerColor = MaterialTheme.colorScheme.background,
+    val focus = LocalFocusManager.current
+    TextField(
+        value = value, onValueChange = onValueChange, label = { Text(label) }, modifier = Modifier.fillMaxWidth(),
+        singleLine = true, isError = isError, supportingText = supportingText?.let { { Text(it) } },
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = if (onDone == null) ImeAction.Next else ImeAction.Done),
+        keyboardActions = KeyboardActions(onNext = { focus.moveFocus(FocusDirection.Next) }, onDone = { onDone?.invoke() }),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, errorContainerColor = Color.Transparent,
+            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, errorIndicatorColor = Color.Transparent,
         ),
     )
 }

@@ -1,0 +1,4 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/task_status_widget" android:previewLayout="@layout/task_status_widget"
+    android:minWidth="168dp" android:minHeight="72dp" android:targetCellWidth="3" android:targetCellHeight="1"
+    android:resizeMode="horizontal|vertical" android:updatePeriodMillis="0" android:widgetCategory="home_screen" />

@@ -103,20 +103,11 @@ public class PairingViewModel @Inject constructor(
         }
     }
 
-    public fun onCameraPermissionDenied() {
-        _state.update {
-            it.copy(
-                error = context.getString(R.string.pairing_camera_denied),
-                info = null,
-            )
-        }
-    }
-
     public fun applyPairLink(raw: String, autoSubmit: Boolean = false) {
         val link = parsePairLink(raw)
         if (link == null) {
-            val token = normalizePairingToken(raw)
-            if (token.isNotBlank() && !raw.contains("://")) {
+            val token = bareScannedToken(raw)
+            if (token != null) {
                 _state.update {
                     it.copy(
                         token = token,
@@ -255,9 +246,7 @@ public class PairingViewModel @Inject constructor(
         if (lan != null) {
             devices.find { it.lanHost?.trim().equals(lan, ignoreCase = true) }?.let { return it }
         }
-        devices.find { it.host.equals(host.trim(), ignoreCase = true) }?.let { return it }
-        if (devices.size == 1) return devices.first()
-        return null
+        return devices.find { it.host.equals(host.trim(), ignoreCase = true) }
     }
 }
 

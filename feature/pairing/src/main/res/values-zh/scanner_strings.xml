@@ -1,0 +1,4 @@
+<resources>
+    <string name="scanner_manual_entry">手动输入配对信息</string>
+    <string name="scanner_camera_unavailable">相机暂不可用，可以手动输入配对信息。</string>
+</resources>

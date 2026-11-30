@@ -1,83 +1,61 @@
 package ai.anya.companion.core.designsystem.haptic
 
 import android.content.Context
+import android.view.HapticFeedbackConstants
+import android.view.View
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import com.swmansion.pulsar.Pulsar
 import com.swmansion.pulsar.presets.PresetsWrapper
 import com.swmansion.pulsar.types.CompatibilityMode
 
-/**
- * Real device vibration — Compose [androidx.compose.ui.hapticfeedback.HapticFeedback]
- * is a no-op on many OEM builds / when the system "touch vibration" toggle is off.
- *
- * Feedback comes from Pulsar presets. Every method keeps the hand-rolled waveform it used
- * before as its fallback, so a device Pulsar cannot serve still gets the old behaviour
- * instead of silently going dead.
- */
-public class AnyaHaptics(private val context: Context) {
-    private val pulsar: Pulsar? = runCatching { Pulsar(context.applicationContext) }.getOrNull()
-    private val presets: PresetsWrapper? = pulsar?.let { engine ->
-        runCatching { engine.getPresets() }.getOrNull()
+/** System-calibrated touch feedback. Notification and mascot effects use the vibration engine. */
+public class AnyaHaptics(private val context: Context, private val view: View? = null) {
+    private val presets: PresetsWrapper? by lazy {
+        runCatching {
+            val engine = Pulsar(context.applicationContext)
+            if (engine.hapticSupport() == CompatibilityMode.NO_SUPPORT) null else engine.getPresets()
+        }.getOrNull()
     }
-    private val pulsarReady: Boolean = pulsar?.let { engine ->
-        presets != null && runCatching {
-            engine.hapticSupport() != CompatibilityMode.NO_SUPPORT
-        }.getOrDefault(false)
-    } ?: false
 
     /** Plays [preset] through Pulsar; returns false when the fallback waveform should run. */
     private fun playPreset(preset: (PresetsWrapper) -> Unit): Boolean {
         val target = presets
-        if (!pulsarReady || target == null) return false
+        if (target == null) return false
         return runCatching { preset(target) }.isSuccess
     }
 
-    /**
-     * Linear-feeling switch haptic with stronger energy for tab/menu/session transitions.
-     */
-    public fun linearTick() {
-        if (playPreset { it.systemSegmentTick() }) return
-        vibrate(
-            timings = longArrayOf(0, 12, 10, 14),
-            amplitudes = intArrayOf(0, 72, 132, 192),
-        )
+    private fun touch(effect: Int) {
+        view?.performHapticFeedback(effect)
     }
 
-    /** Button press — strong at top, easing downward like a physical tap. */
-    public fun buttonPress() {
-        if (playPreset { it.systemImpactMedium() }) return
-        vibrate(
-            timings = longArrayOf(0, 10, 8, 12, 8),
-            amplitudes = intArrayOf(0, 200, 150, 100, 60),
-        )
-    }
+    public fun linearTick() = selection()
 
-    public fun tick() {
-        if (playPreset { it.systemEffectTick() }) return
-        vibrate(longArrayOf(0, 18), amplitudes = intArrayOf(0, 90))
-    }
+    public fun buttonPress() = touch(HapticFeedbackConstants.VIRTUAL_KEY)
 
-    public fun confirm() {
-        if (playPreset { it.systemNotificationSuccess() }) return
-        vibrate(longArrayOf(0, 28, 40, 36), amplitudes = intArrayOf(0, 140, 0, 180))
-    }
+    public fun tick() = selection()
 
-    public fun reject() {
-        if (playPreset { it.systemNotificationError() }) return
-        vibrate(longArrayOf(0, 40, 50, 40), amplitudes = intArrayOf(0, 200, 0, 120))
-    }
+    public fun confirm() = touch(
+        if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY,
+    )
+
+    public fun reject() = touch(
+        if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS,
+    )
 
     /**
      * Jelly bounce for the mascot's pleased wiggle: a soft lift, a pop, then two
      * decaying ticks. Uses composition primitives when the motor supports them.
      */
     public fun mascotPleased() {
+        if (view != null && (!view.isHapticFeedbackEnabled || android.provider.Settings.System.getInt(
+                context.contentResolver, android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED, 1,
+            ) == 0)) return
         if (playPreset { it.chirp() }) return
         val vibrator = vibratorOrNull() ?: return
         try {
@@ -92,45 +70,24 @@ public class AnyaHaptics(private val context: Context) {
     }
 
     /** Picker or selection-row change — the classic Android selection tick. */
-    public fun selection() {
-        if (playPreset { it.systemSelection() }) return
-        tick()
-    }
+    public fun selection() = touch(
+        if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK else HapticFeedbackConstants.CLOCK_TICK,
+    )
 
-    /** An operation finished successfully. */
-    public fun success() {
-        if (playPreset { it.systemNotificationSuccess() }) return
-        confirm()
-    }
+    public fun success() = confirm()
 
-    /** Non-blocking heads-up, for things worth flagging without interrupting. */
-    public fun warning() {
-        if (playPreset { it.systemNotificationWarning() }) return
-        tick()
-    }
+    public fun error() = reject()
 
-    /** An operation failed. */
-    public fun error() {
-        if (playPreset { it.systemNotificationError() }) return
-        reject()
-    }
+    public fun warning() = reject()
 
-    /** Irreversible, high-stakes action such as a delete. */
-    public fun destructive() {
-        if (playPreset { it.cleave() }) return
-        reject()
-    }
+    public fun destructive() = touch(HapticFeedbackConstants.LONG_PRESS)
 
-    /** Long-press activation, or a charge that has completed. */
-    public fun longPress() {
-        if (playPreset { it.systemLongPress() }) return
-        buttonPress()
-    }
+    public fun longPress() = touch(HapticFeedbackConstants.LONG_PRESS)
 
     /** An inbound message or alert that wants the user's attention. */
     public fun notification() {
         if (playPreset { it.chime() }) return
-        confirm()
+        vibrate(longArrayOf(0, 18, 38, 22), intArrayOf(0, 110, 0, 140))
     }
 
     private fun vibrate(timings: LongArray, amplitudes: IntArray) {
@@ -195,6 +152,6 @@ public class AnyaHaptics(private val context: Context) {
 
 @Composable
 public fun rememberAnyaHaptics(): AnyaHaptics {
-    val context = LocalContext.current
-    return remember(context) { AnyaHaptics(context.applicationContext) }
+    val view = LocalView.current
+    return remember(view) { AnyaHaptics(view.context.applicationContext, view) }
 }

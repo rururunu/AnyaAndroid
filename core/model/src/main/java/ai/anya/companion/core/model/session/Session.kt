@@ -12,6 +12,16 @@ public data class ChatSessionSummary(
     public val workspaceId: String? = null,
     public val workspaceName: String? = null,
     public val runState: AgentRunState = AgentRunState.Idle,
+    public val activeTask: RemoteTaskStatus? = null,
+)
+
+@Serializable
+public data class RemoteTaskStatus(
+    public val phase: String,
+    public val messageId: String? = null,
+    public val startedAtEpochMs: Long? = null,
+    public val sessionId: String? = null,
+    public val revision: Long = 0,
 )
 
 /** How a session matched a local search query. */
@@ -161,6 +171,14 @@ public sealed class WorkTimelineItem {
     public data class Content(override val id: String, val content: String) : WorkTimelineItem()
 
     @Serializable
+    @SerialName("progress")
+    public data class Progress(override val id: String, val content: String) : WorkTimelineItem()
+
+    @Serializable
+    @SerialName("inject")
+    public data class Inject(override val id: String, val content: String) : WorkTimelineItem()
+
+    @Serializable
     @SerialName("tool")
     public data class Tool(override val id: String, val toolActivityId: String) : WorkTimelineItem()
 }
@@ -227,6 +245,8 @@ public data class ChatMessage(
     public val sharedFiles: List<ChatSharedFile> = emptyList(),
     /** Companion-local preview URLs (desktop gateway reverse-proxy). */
     public val sharedUrls: List<ChatSharedUrl> = emptyList(),
+    public val historyRevision: String? = null,
+    @kotlinx.serialization.Transient public val streamAttempt: Int = 0,
 )
 
 private const val CHARS_PER_TOKEN = 4

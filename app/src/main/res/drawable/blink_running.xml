@@ -1,0 +1,4 @@
+<animation-list xmlns:android="http://schemas.android.com/apk/res/android" android:oneshot="false">
+    <item android:drawable="@drawable/eyes_running" android:duration="3200" />
+    <item android:drawable="@drawable/eyes_syncing" android:duration="105" />
+</animation-list>

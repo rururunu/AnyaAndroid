@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_notification_preferences">Notifications</string>
+    <string name="task_notification_allow">Allow notifications</string>
+    <string name="task_notification_allow_hint">Get notified when tasks finish or need your response.</string>
+    <string name="task_notification_granted">System notifications are on.</string>
+    <string name="task_notification_disabled">Turn on system notifications to receive task updates.</string>
+    <string name="task_island">Live task island</string>
+    <string name="task_island_hint">Follow active tasks in the status bar on supported devices.</string>
+    <string name="task_island_system_disabled">Allow live updates in system settings to show tasks in the status bar.</string>
+    <string name="task_notification_system_settings">System notification settings</string>
+    <string name="task_island_system_settings">System live update settings</string>
+    <string name="task_notification_save">Save</string>
+    <string name="task_notification_later">Skip</string>
+</resources>

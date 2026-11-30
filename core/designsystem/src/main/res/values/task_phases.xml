@@ -1,0 +1,10 @@
+<resources>
+    <string name="task_phase_running">Working</string>
+    <string name="task_phase_waiting">Waiting</string>
+    <string name="task_phase_thinking">Thinking</string>
+    <string name="task_phase_reading">Reading</string>
+    <string name="task_phase_tool">Tools</string>
+    <string name="task_phase_syncing">Syncing</string>
+    <string name="task_phase_tool_detail">Using a tool</string>
+    <string name="task_phase_reconnecting_detail">Waiting for the desktop</string>
+</resources>

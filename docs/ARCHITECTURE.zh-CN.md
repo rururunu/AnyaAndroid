@@ -11,7 +11,7 @@
 | ---------- | ---------------------------------------------------------------------------- |
 | **产品**   | Anya Companion — [桌面 Anya](https://github.com/rururunu/Anya) 的远程控制台 |
 | **仓库**   | [rururunu/AnyaAndroid](https://github.com/rururunu/AnyaAndroid)              |
-| **版本**   | v0.3.0                                                                       |
+| **版本**   | v0.3.4                                                                       |
 | **运行时** | Android 8.0+（minSdk 26，compile/target 36）                                 |
 | **界面**   | Jetpack Compose · Hilt · Navigation                                          |
 | **传输**   | OkHttp WebSocket → 桌面 `/remote/v1`                                         |
@@ -61,6 +61,7 @@ flowchart LR
 | 界面 | 桌面持有 | 手机收发 |
 | ---- | -------- | -------- |
 | **随问** | ChatService / SQLite 里不绑项目的会话 | `session.list` + 快照事件。**+** 会在电脑上新建会话。id 以 `plugin:` 开头、或含 `-sub-` 的子代理会话不进列表。黄标 **待审批** 表示 AgentRunner 已经停住。 |
+| **定时任务** | 桌面定时任务生成的会话 | 在首页单独列出，点按即可查看对话。 |
 | **工作区** | 磁盘上的项目文件夹 | 同一批会话按工作区分组。目录来自 `workspace.snapshot` / `workspace.files` / `skills.list` / `mcp.list`。 |
 | **对话** | AgentRunner、工具、模型密钥 | `chat.send` / `chat.cancel` / `session.compose.*`。字是 `event` 增量推回来的——生成发生在电脑上。 |
 | **ask_user** | 暂停正在进行的 run | 两边同一张卡。`ask.respond` 之后 AgentRunner 才继续。 |
@@ -205,10 +206,10 @@ JSON 帧，用 `type` 区分。协议版本 **1**。
 | `type`                   | 作用                                              |
 | ------------------------ | ------------------------------------------------- |
 | `session.list`           | 会话目录。随问 / 工作区列表会去掉 `plugin:` 前缀、以及 id 中含 `-sub-` 的会话。 |
-| `delivery.list`          | 按本机保存的 device id 游标（`after`）分页拉取文件与链接分享。旧桌面返回 `unsupported method: delivery.list` 后，手机停止轮询该 RPC。 |
+| `delivery.list`          | 按本机保存的 device id 游标（`after`）分页拉取文件、链接与完成提醒。旧桌面返回 `unsupported method: delivery.list` 后，手机停止轮询该 RPC。 |
 | `session.history`        | 分页加载线程；`detail=light` 只取回复摘要，`beforeMessageId` 向前翻页 |
-| `session.messageDetail`  | 展开时按消息 ID 拉取推理、工具和工作时间线 |
-| `session.readCodePreview` | 按成功读取活动 ID 获取当前代码文件；失败或变更时保留读取快照（桌面新接口） |
+| `session.messageDetail` | 桌面提供的消息详情接口。手机聊天隐藏推理、工具活动和执行时间线。 |
+| `session.readCodePreview` | 桌面提供的代码快照核对接口。 |
 | `session.staged.get/push/remove/guide/pop/clear` | 忙碌时管理暂存消息队列 |
 | `context.usage`         | 当前会话和草稿的上下文用量 |
 | `session.delete`         | 删除会话                                          |
@@ -238,7 +239,9 @@ JSON 帧，用 `type` 区分。协议版本 **1**。
 
 同一次连接也会开始 `delivery.list`。游标（`next`）按该凭证的 device id 存在手机上。每一页按 offer id 合并：手机上已经保存的文件保留本地路径，已查看的链接保持已查看。实时 `file.offer` / `url.offer` 仍会写入卡片并再唤醒一次同步。应用回到前台时同样唤醒。
 
-权限范围在手机上显示为 **只读 / 工作区写入 / 完全访问**。这三档分别沿用 `ask` / `auto` / `alwaysAllow` 线路值；选择完全访问需再次确认。代码读取卡先展示工具返回时的快照，再以活动 ID 请求当前文件，内容变化时继续标注并显示快照。
+对于由手机发起的请求，桌面按设备投递结果。`delivery.ready` 唤醒手机补拉队列，`completion` 记录携带 `sessionId` 和 `messageId`，供系统通知打开对应回复。
+
+权限范围在手机上显示为 **只读 / 工作区写入 / 完全访问**。这三档分别沿用 `ask` / `auto` / `alwaysAllow` 线路值；选择完全访问需再次确认。
 
 桌面实现：[rururunu/Anya](https://github.com/rururunu/Anya) 的 `src-tauri/src/core/remote/`。
 

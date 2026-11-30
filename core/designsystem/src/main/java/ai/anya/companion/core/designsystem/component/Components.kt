@@ -16,6 +16,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -72,6 +74,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -439,6 +442,8 @@ public fun AnyaSegmentedControl(
     modifier: Modifier = Modifier,
     /** When set (e.g. pager `page + offset`), thumb tracks continuously without spring. */
     selectedProgress: Float? = null,
+    selectedContainerColor: Color = MaterialTheme.colorScheme.surface,
+    selectedTextColor: Color = MaterialTheme.colorScheme.onBackground,
 ) {
     val haptics = rememberAnyaHaptics()
     val count = options.size.coerceAtLeast(1)
@@ -478,14 +483,14 @@ public fun AnyaSegmentedControl(
                     spotColor = Color.Black.copy(alpha = 0.06f),
                 )
                 .clip(RoundedCornerShape(999.dp))
-                .background(MaterialTheme.colorScheme.surface),
+                .background(selectedContainerColor),
         )
-        Row(modifier = Modifier.fillMaxSize()) {
+        Row(modifier = Modifier.fillMaxSize().selectableGroup()) {
             options.forEachIndexed { index, label ->
                 val selected = index == labelIndex
                 val content by animateColorAsState(
                     targetValue = if (selected) {
-                        MaterialTheme.colorScheme.onBackground
+                        selectedTextColor
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
@@ -497,7 +502,7 @@ public fun AnyaSegmentedControl(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable {
+                        .selectable(selected = selected, role = Role.Tab) {
                             if (index != safeIndex) {
                                 haptics.linearTick()
                             }

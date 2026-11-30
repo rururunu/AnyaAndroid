@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="task_complete_title">任务已完成</string>
+    <string name="task_complete_body">点击查看本次任务的回复。</string>
+    <string name="scheduled_notification_channel">定时任务消息</string>
+    <string name="scheduled_notification_channel_description">定时任务发来新消息时提醒</string>
+    <string name="scheduled_notification_title">定时任务 · %1$s</string>
+    <string name="scheduled_notification_body">收到一条定时任务消息，点按查看。</string>
     <string name="app_name">Anya</string>
     <string name="nav_conversations">对话</string>
     <string name="nav_inbox">收件</string>
@@ -34,8 +40,8 @@
     <string name="boot_cancel_connect">取消连接</string>
     <string name="keep_alive_channel">Anya 常驻连接</string>
     <string name="keep_alive_channel_desc">用于保持远程连接常驻运行</string>
-    <string name="keep_alive_title">Anya 远程连接中</string>
-    <string name="keep_alive_text">请勿关闭后台限制以确保随时提醒</string>
+    <string name="keep_alive_title">Anya 后台消息</string>
+    <string name="keep_alive_text">正在监听已配对桌面的消息</string>
     <string name="update_notification_channel">软件更新</string>
     <string name="update_notification_channel_desc">Companion 新版本提醒</string>
     <string name="update_notification_title">Anya %1$s 已发布</string>
@@ -49,4 +55,10 @@
     <string name="update_download_ready_body">点此安装新版本。</string>
     <string name="update_download_failed_title">更新下载失败</string>
     <string name="update_download_failed_body">点此重试。</string>
+    <string name="task_activity_channel">任务实时状态</string>
+    <string name="task_activity_running">Anya 正在处理任务</string>
+    <string name="task_activity_waiting">任务正在等你确认</string>
+    <string name="task_activity_open">打开对应会话</string>
+    <string name="task_activity_running_short">处理中</string>
+    <string name="task_activity_waiting_short">待确认</string>
 </resources>

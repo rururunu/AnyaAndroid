@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="pairing_permission_settings">Open permission settings</string>
     <string name="pairing_title">Connect Anya</string>
     <string name="pairing_title_add">Add a host</string>
     <string name="pairing_title_repair">Re-pair this host</string>
-    <string name="pairing_subtitle">Open “Connect phone” on the desktop workbench and scan the QR code. You can name the host before connecting.</string>
+    <string name="pairing_subtitle">In Anya on your desktop, open “Connect phone” to find the pairing QR code.</string>
+    <string name="pairing_confirm">Confirm host</string>
     <string name="pairing_top_subtitle">Scan or enter pairing details</string>
     <string name="pairing_scan">Scan QR code</string>
     <string name="pairing_link">Pair with a link</string>

@@ -41,6 +41,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import ai.anya.companion.core.designsystem.component.groupedPageColor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -80,7 +83,7 @@ import ai.anya.companion.core.domain.repository.ConnectionState
 import ai.anya.companion.core.model.protocol.DeviceCredential
 import ai.anya.companion.feature.approval.ApprovalTabContent
 import ai.anya.companion.feature.approval.ApprovalViewModel
-import ai.anya.companion.feature.sessions.SessionsAskContent
+import ai.anya.companion.feature.sessions.SessionsListContent
 import ai.anya.companion.feature.sessions.SessionsSegmentHeader
 import ai.anya.companion.feature.sessions.SessionsViewModel
 import ai.anya.companion.feature.sessions.SessionsWorkspaceContent
@@ -107,22 +110,23 @@ private val SegmentContentInset = SegmentRowHeight
 /** Height of the floating brand row (status-bar padding is applied separately). */
 private val TopChromeHeight = 48.dp
 
-/** Continuous pager pages: Ask → Workspace → Inbox → Settings. */
+/** Continuous pager pages: Ask → Workspace → Scheduled → Inbox → Settings. */
 private object MainPage {
     const val Ask = 0
     const val Workspace = 1
-    const val Approvals = 2
-    const val Settings = 3
-    const val Count = 4
+    const val Scheduled = 2
+    const val Approvals = 3
+    const val Settings = 4
+    const val Count = 5
 
     fun bottomNavId(page: Int): String = when (page) {
-        Ask, Workspace -> "conversations"
+        Ask, Workspace, Scheduled -> "conversations"
         Approvals -> "approvals"
         else -> "settings"
     }
 
     fun fromBottomNavId(id: String, currentPage: Int): Int = when (id) {
-        "conversations" -> if (currentPage == Workspace) Workspace else Ask
+        "conversations" -> if (currentPage in Ask..Scheduled) currentPage else Ask
         "approvals" -> Approvals
         else -> Settings
     }
@@ -163,7 +167,7 @@ fun MainRoute(
     var showConnectionPanel by rememberSaveable { mutableStateOf(false) }
     var showHostSwitcher by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var suppressNextSettleHaptic by rememberSaveable { mutableStateOf(false) }
+    var settlingFromTap by remember { mutableStateOf<Int?>(null) }
 
     val sessionsState by sessionsViewModel.state.collectAsStateWithLifecycle()
     val approvalState by approvalViewModel.state.collectAsStateWithLifecycle()
@@ -179,17 +183,12 @@ fun MainRoute(
         MainPage.Settings -> stringResource(R.string.nav_subtitle_settings)
         else -> stringResource(R.string.nav_subtitle_chats)
     }
-    // Pill position in bottom-nav *item* units: Ask(0) and Workspace(1) share the
-    // first item, so the pill only travels once the pager leaves Workspace.
-    val navProgress = (absolutePage - MainPage.Workspace)
+    // All conversation pages share the first bottom-nav item.
+    val navProgress = (absolutePage - MainPage.Scheduled)
         .coerceIn(0f, (MainPage.BottomNavIds.size - 1).toFloat())
-    val segmentProgress = absolutePage.coerceIn(0f, 1f)
-    val showSegmentHeader = absolutePage < 2f
-    val segmentHeaderAlpha = when {
-        absolutePage <= 1f -> 1f
-        absolutePage >= 2f -> 0f
-        else -> (2f - absolutePage).coerceIn(0f, 1f)
-    }
+    val segmentProgress = absolutePage.coerceIn(0f, MainPage.Scheduled.toFloat())
+    val showSegmentHeader = absolutePage < MainPage.Approvals
+    val segmentHeaderAlpha = (MainPage.Approvals - absolutePage).coerceIn(0f, 1f)
 
     val inboxBadge = sessionsState.pendingApprovals.size
     val tone = when (sessionsState.connectionState) {
@@ -226,26 +225,32 @@ fun MainRoute(
     }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val segmentTop = statusBarTop + TopChromeHeight + SegmentRowHeight
+    val density = LocalDensity.current
+    var headerHeightPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val groupedContentTop = if (headerHeightPx == 0) statusBarTop + TopChromeHeight
+        else with(density) { headerHeightPx.toDp() }
 
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .drop(1)
             .filter { pagerState.currentPageOffsetFraction == 0f }
-            .collect {
-                if (suppressNextSettleHaptic) {
-                    suppressNextSettleHaptic = false
-                } else {
-                    haptics.selection()
-                }
+            .collect { settled ->
+                if (settlingFromTap != settled) haptics.selection()
+                settlingFromTap = null
             }
     }
 
     fun selectPage(page: Int) {
-        suppressNextSettleHaptic = true
+        val target = page.coerceIn(0, MainPage.Count - 1)
+        if (target == pagerState.settledPage && !pagerState.isScrollInProgress) return
+        settlingFromTap = target
         scope.launch {
-            pagerState.animateScrollToPage(page.coerceIn(0, MainPage.Count - 1))
+            try {
+                pagerState.animateScrollToPage(target)
+            } finally {
+                if (pagerState.settledPage != target && settlingFromTap == target) settlingFromTap = null
+            }
         }
     }
 
@@ -287,14 +292,16 @@ fun MainRoute(
                 when (page) {
                     MainPage.Ask -> "ask"
                     MainPage.Workspace -> "workspace"
+                    MainPage.Scheduled -> "scheduled"
                     MainPage.Approvals -> "approvals"
                     else -> "settings"
                 }
             },
         ) { page ->
                 when (page) {
-                    MainPage.Ask -> {
-                        SessionsAskContent(
+                    MainPage.Ask, MainPage.Scheduled -> {
+                        SessionsListContent(
+                            scheduled = page == MainPage.Scheduled,
                             state = sessionsState,
                             modifier = Modifier.padding(top = statusBarTop + TopChromeHeight),
                             contentPaddingTop = SegmentContentInset,
@@ -340,7 +347,7 @@ fun MainRoute(
                         )
                     }
                     MainPage.Approvals -> {
-                        Box(modifier = Modifier.padding(top = statusBarTop + TopChromeHeight)) {
+                        Box(modifier = Modifier.padding(top = groupedContentTop)) {
                         ApprovalTabContent(
                             state = approvalState,
                             pagerState = inboxPagerState,
@@ -354,7 +361,7 @@ fun MainRoute(
                         }
                     }
                     else -> {
-                        Box(modifier = Modifier.padding(top = statusBarTop + TopChromeHeight)) {
+                        Box(modifier = Modifier.padding(top = groupedContentTop)) {
                         SettingsTabContent(
                             state = settingsState,
                             onOpenConnection = {
@@ -385,6 +392,7 @@ fun MainRoute(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .onSizeChanged { headerHeightPx = it.height }
                 // Solid down to the segment capsule's top edge. The list is bounded at
                 // statusBarTop + TopChromeHeight, but the capsule sits AnyaSpace.Lg
                 // lower, so scrolled rows used to show through that 16dp strip and read
@@ -394,7 +402,10 @@ fun MainRoute(
                 // `Surface` (see MainActivity), so every unpainted area below is
                 // colorScheme.surface (#FFFFFF). Painting this band with `background`
                 // shaded it #F8F8F8 and the seam returned as a colour step.
-                .background(MaterialTheme.colorScheme.surface)
+                .background(androidx.compose.ui.graphics.lerp(
+                    MaterialTheme.colorScheme.surface, groupedPageColor(),
+                    (absolutePage - MainPage.Scheduled).coerceIn(0f, 1f),
+                ))
                 .padding(bottom = AnyaSpace.Lg)
                 .statusBarsPadding()
                 .layoutPadding(horizontal = AnyaSpace.Screen)
@@ -437,7 +448,7 @@ fun MainRoute(
 
         if (showSegmentHeader) {
             SessionsSegmentHeader(
-                selectedIndex = segmentProgress.roundToInt().coerceIn(0, 1),
+                selectedIndex = segmentProgress.roundToInt(),
                 selectedProgress = segmentProgress,
                 backdrop = glassBackdrop,
                 onSegmentSelect = ::selectPage,
@@ -668,7 +679,7 @@ private fun ConnectionPanel(
 
 /**
  * Let the inbox inner pager take horizontal drags until it hits an edge, then the
- * main pager continues (workspace ← inbox → settings).
+ * main pager continues (scheduled ← inbox → settings).
  */
 private fun inboxAwarePagerNestedScroll(
     pagerState: PagerState,

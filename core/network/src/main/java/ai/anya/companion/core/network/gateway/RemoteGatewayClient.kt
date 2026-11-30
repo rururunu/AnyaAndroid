@@ -6,7 +6,7 @@ import ai.anya.companion.core.model.protocol.ClientMessage
 import ai.anya.companion.core.model.protocol.DeviceCredential
 import ai.anya.companion.core.model.protocol.ServerMessage
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -84,7 +84,6 @@ public class RemoteGatewayClient @Inject constructor(
     private val _incoming = MutableSharedFlow<ServerMessage>(
         replay = 32,
         extraBufferCapacity = 64,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     public val incoming: SharedFlow<ServerMessage> = _incoming.asSharedFlow()
 
@@ -293,6 +292,21 @@ public class RemoteGatewayClient @Inject constructor(
     ) : WebSocketListener() {
         private fun isCurrent(): Boolean = connectGeneration.get() == generation
 
+        private val stream = GatewayTextBatch(
+            schedule = { flush ->
+                val task = connectScheduler.schedule(flush, 32, TimeUnit.MILLISECONDS)
+                val cancel: () -> Unit = { task.cancel(false) }
+                cancel
+            },
+            publish = { message ->
+                if (isCurrent() && !_incoming.tryEmit(message)) {
+                    // Only the transport callback waits under pressure. Subscribers handle
+                    // events locally and RPC waiters are completed directly by the reader.
+                    runBlocking { _incoming.emit(message) }
+                }
+            },
+        )
+
         override fun onOpen(webSocket: WebSocket, response: Response) {
             if (!isCurrent()) return
             cancelConnectWatchdog()
@@ -326,7 +340,7 @@ public class RemoteGatewayClient @Inject constructor(
                 if (message is ServerMessage.RpcResult) {
                     completeRpc(message)
                 }
-                _incoming.tryEmit(message)
+                stream.accept(message)
             } catch (t: Throwable) {
                 Timber.w(t, "Dropping undecodable gateway frame")
             }
@@ -341,6 +355,7 @@ public class RemoteGatewayClient @Inject constructor(
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             if (!isCurrent()) return
+            stream.flush()
             cancelConnectWatchdog()
             _state.value = GatewaySocketState.Closed
             socketRef.compareAndSet(webSocket, null)
@@ -356,6 +371,7 @@ public class RemoteGatewayClient @Inject constructor(
                 }
                 return
             }
+            stream.flush()
             cancelConnectWatchdog()
             when {
                 isCanceled(t) -> Timber.i(t, "Gateway canceled")

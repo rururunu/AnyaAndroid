@@ -1,0 +1,4 @@
+<resources>
+    <string name="scanner_manual_entry">Enter pairing details manually</string>
+    <string name="scanner_camera_unavailable">The camera is unavailable. Enter the pairing details to connect.</string>
+</resources>

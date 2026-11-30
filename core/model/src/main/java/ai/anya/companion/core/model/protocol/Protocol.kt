@@ -262,10 +262,18 @@ public sealed class ClientMessage {
     ) : ClientMessage()
 
     @Serializable
+    @SerialName("task.status.get")
+    public data class TaskStatusGet(
+        public val requestId: String,
+        public val sessionIds: List<String>,
+    ) : ClientMessage()
+
+    @Serializable
     @SerialName("delivery.list")
     public data class DeliveryList(
         public val requestId: String,
         public val after: Long,
+        public val completions: Boolean? = null,
     ) : ClientMessage()
 
     /**
@@ -284,6 +292,8 @@ public sealed class ClientMessage {
         public val detail: String? = null,
         public val limit: Int? = null,
         public val beforeMessageId: String? = null,
+        public val knownRevisions: Map<String, String>? = null,
+        public val includeProgress: Boolean? = null,
     ) : ClientMessage()
 
     /**
@@ -581,6 +591,7 @@ public sealed class ServerMessage {
         public val protocolVersion: Int,
         public val serverName: String = "Anya",
         public val serverVersion: String? = null,
+        public val supportsTaskStatus: Boolean = false,
     ) : ServerMessage()
 
     @Serializable

@@ -21,7 +21,7 @@
 
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square" />
-  <img alt="release" src="https://img.shields.io/badge/version-v0.3.0-4D6BFE?style=flat-square" />
+  <img alt="release" src="https://img.shields.io/badge/version-v0.3.4-4D6BFE?style=flat-square" />
   <img alt="stack" src="https://img.shields.io/badge/Compose%20%2B%20Hilt%20%2B%20OkHttp-black?style=flat-square" />
 </p>
 
@@ -41,13 +41,14 @@
 | **Chat**           | Same sessions as the PC: send, stream replies, cancel, switch Ask / Agent / Plan / Image. Plugin and sub-agent threads stay on the desktop. |
 | **Approvals**      | Tool allow-once / session / deny, plus `ask_user` and plan cards.                        |
 | **Permission scope** | Read-only / Workspace-write / Full-access, with confirmation for Full-access. |
-| **Code reads** | Expand a read activity for its captured snapshot and compare it with the current file. |
+| **Scheduled** | Open chats created by desktop schedules from the home screen. |
+| **Task results** | Read replies on the phone and inspect execution steps on the desktop. Tap the completion notification to open the reply, or download delivered files from **Inbox → Results**. |
 | **Files**          | Attach from the phone (chunked upload, up to 500MB). Tap a desktop offer to download. Offers missed while offline are filled in after reconnect. |
 | **Reachability**   | Same Wi-Fi uses LAN `ws://`. Away from home, Cloudflare Tunnel `wss://`. A quiet socket is dropped and dialed again. |
 
 **Docs:** [Architecture](./docs/ARCHITECTURE.md) · [Releases](./docs/release.md) · [Changelog](./CHANGELOG.md) · [Index](./docs/README.md)
 
-Desktop must be running with Remote Gateway enabled. Companion never talks to model providers itself.
+For delivery back to the phone that started the task, pair Companion with desktop Anya v0.3.1 and enable Remote Gateway. [v0.3.4 release notes](./release/v0.3.4.md)
 
 ---
 

@@ -13,6 +13,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.ui.semantics.Role
+import ai.anya.companion.core.designsystem.component.GroupedPageTitle
+import ai.anya.companion.core.designsystem.component.GroupedPageScaffold
+import ai.anya.companion.core.designsystem.component.GroupedSectionLabel
+import ai.anya.companion.core.designsystem.component.GroupedCard
+import ai.anya.companion.core.designsystem.component.GroupedDivider
+import ai.anya.companion.core.designsystem.component.groupedPageColor
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,14 +35,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.PhonelinkErase
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -105,10 +113,10 @@ public fun ConnectionSettingsRoute(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    AnyaOverlayScaffold(
+    GroupedPageScaffold(
         onBack = onBack,
         title = stringResource(R.string.settings_connection),
-    ) { padding ->
+    ) {
         ConnectionSettingsPage(
             state = state,
             onDisconnect = viewModel::disconnect,
@@ -122,8 +130,6 @@ public fun ConnectionSettingsRoute(
                 if (last) onUnpairLast()
             },
             onAddDevice = onAddDevice,
-            onGoPair = onAddDevice,
-            modifier = Modifier.padding(padding),
         )
     }
 }
@@ -135,21 +141,18 @@ public fun GeneralSettingsRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    AnyaOverlayScaffold(
+    GroupedPageScaffold(
         onBack = onBack,
         title = stringResource(R.string.settings_general),
-    ) { padding ->
+    ) {
         GeneralSettingsPage(
             language = state.language,
             theme = state.theme,
-            showThinking = state.showThinking,
             onLanguageChange = { language ->
                 viewModel.setLanguage(language)
                 (context as? Activity)?.recreate()
             },
             onThemeChange = viewModel::setTheme,
-            onShowThinkingChange = viewModel::setShowThinking,
-            modifier = Modifier.padding(padding),
         )
     }
 }
@@ -193,64 +196,54 @@ private fun SettingsHub(
     onOpenArchived: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
-    val haptic = rememberAnyaHaptics()
-    val connectionSummary = when (connectionState) {
-        ConnectionState.Connected -> stringResource(R.string.settings_status_connected)
-        ConnectionState.Connecting, ConnectionState.Reconnecting ->
-            stringResource(R.string.settings_status_connecting)
-        ConnectionState.Error -> stringResource(R.string.settings_status_error)
-        ConnectionState.Disconnected -> stringResource(R.string.settings_status_disconnected)
-    }
     Column(
-        modifier = Modifier
-            .fillMaxSize()
+        modifier = Modifier.fillMaxSize()
+            .background(groupedPageColor())
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = AnyaSpace.Screen)
-            .padding(top = AnyaSpace.Sm, bottom = 96.dp),
+            .padding(horizontal = AnyaSpace.Lg)
+            .padding(top = AnyaSpace.Lg, bottom = 96.dp),
     ) {
-        SettingsMenuRow(
-            icon = Icons.Rounded.Link,
-            title = stringResource(R.string.settings_connection),
-            subtitle = connectionSummary,
-            onClick = {
-                haptic.linearTick()
-                onOpenConnection()
-            },
-        )
-        SettingsMenuRow(
-            icon = Icons.Rounded.Language,
-            title = stringResource(R.string.settings_general),
-            subtitle = stringResource(R.string.settings_general_subtitle),
-            onClick = {
-                haptic.linearTick()
-                onOpenGeneral()
-            },
-        )
-        SettingsMenuRow(
-            icon = Icons.Outlined.Inventory2,
-            title = stringResource(R.string.settings_archived),
-            subtitle = stringResource(R.string.settings_archived_subtitle),
-            onClick = {
-                haptic.linearTick()
-                onOpenArchived()
-            },
-        )
-        SettingsMenuRow(
-            icon = Icons.Rounded.Info,
-            title = stringResource(R.string.settings_about),
-            subtitle = if (availableUpdateVersion != null) {
-                stringResource(R.string.settings_about_update_available, availableUpdateVersion)
-            } else {
-                stringResource(R.string.settings_about_subtitle)
-            },
-            showBadge = availableUpdateVersion != null,
-            onClick = {
-                haptic.linearTick()
-                onOpenAbout()
-            },
-        )
+        GroupedCard {
+            GeneralSettingsLink(
+                title = stringResource(R.string.settings_connection),
+                subtitle = stringResource(connectionState.label),
+                icon = Icons.Rounded.Link,
+                onClick = onOpenConnection,
+            )
+            GroupedDivider(startIndent = 56.dp)
+            GeneralSettingsLink(
+                title = stringResource(R.string.settings_general),
+                subtitle = stringResource(R.string.settings_general_subtitle),
+                icon = Icons.Rounded.Language,
+                onClick = onOpenGeneral,
+            )
+        }
+        Spacer(Modifier.height(AnyaSpace.Lg))
+        GroupedCard {
+            GeneralSettingsLink(
+                title = stringResource(R.string.settings_archived),
+                icon = Icons.Outlined.Inventory2,
+                onClick = onOpenArchived,
+            )
+            GroupedDivider(startIndent = 56.dp)
+            GeneralSettingsLink(
+                title = stringResource(R.string.settings_about),
+                subtitle = availableUpdateVersion?.let { stringResource(R.string.settings_about_update_available, it) },
+                icon = Icons.Rounded.Info,
+                onClick = onOpenAbout,
+            )
+        }
     }
 }
+
+private val ConnectionState.label: Int
+    get() = when (this) {
+        ConnectionState.Connected -> R.string.settings_status_connected
+        ConnectionState.Connecting -> R.string.settings_status_connecting
+        ConnectionState.Reconnecting -> R.string.settings_status_reconnecting
+        ConnectionState.Error -> R.string.settings_status_error
+        ConnectionState.Disconnected -> R.string.settings_status_disconnected
+    }
 
 @Composable
 private fun ConnectionSettingsPage(
@@ -262,148 +255,80 @@ private fun ConnectionSettingsPage(
     onRepairDevice: (String) -> Unit,
     onRemoveDevice: (String) -> Unit,
     onAddDevice: () -> Unit,
-    onGoPair: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val haptic = rememberAnyaHaptics()
     var actionsFor by remember { mutableStateOf<DeviceCredential?>(null) }
     var renameFor by remember { mutableStateOf<DeviceCredential?>(null) }
     var unpairFor by remember { mutableStateOf<DeviceCredential?>(null) }
-    val statusTitle = when (state.connectionState) {
-        ConnectionState.Connected -> stringResource(R.string.settings_status_connected)
-        ConnectionState.Connecting, ConnectionState.Reconnecting ->
-            stringResource(R.string.settings_status_connecting)
-        ConnectionState.Error -> stringResource(R.string.settings_status_error)
-        ConnectionState.Disconnected -> stringResource(R.string.settings_status_disconnected)
+    val current = state.credential
+    val otherDevices = state.pairedDevices.filter { it.rosterKey() != current?.rosterKey() }
+    val addHost = {
+        haptic.buttonPress()
+        onAddDevice()
     }
-    val statusHint = when (state.connectionState) {
-        ConnectionState.Connected -> stringResource(R.string.settings_hint_connected)
-        ConnectionState.Connecting, ConnectionState.Reconnecting ->
-            stringResource(R.string.settings_hint_connecting)
-        ConnectionState.Error -> stringResource(R.string.settings_hint_error)
-        ConnectionState.Disconnected -> stringResource(R.string.settings_hint_disconnected)
-    }
-    val toneColor = when (state.connectionState) {
-        ConnectionState.Connected -> AnyaColors.Success
-        ConnectionState.Error -> AnyaColors.Danger
-        ConnectionState.Connecting, ConnectionState.Reconnecting -> AnyaColors.Info
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val canConnect = state.credential != null &&
-        state.connectionState != ConnectionState.Connected &&
-        state.connectionState != ConnectionState.Connecting &&
-        state.connectionState != ConnectionState.Reconnecting
-    val canDisconnect = state.connectionState == ConnectionState.Connected ||
-        state.connectionState == ConnectionState.Connecting ||
-        state.connectionState == ConnectionState.Reconnecting
-    val credential = state.credential
-    val devices = state.pairedDevices
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = AnyaSpace.Lg),
     ) {
-        SettingsMenuRow(
-            icon = if (state.connectionState == ConnectionState.Connected) {
-                Icons.Rounded.Link
-            } else {
-                Icons.Rounded.LinkOff
-            },
-            title = statusTitle,
-            subtitle = if (credential != null) {
-                "${credential.resolvedDisplayName()} · $statusHint"
-            } else {
-                statusHint
-            },
-            trailing = {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(toneColor),
-                )
-            },
-        )
-
-        SettingsSectionLabel(stringResource(R.string.settings_devices))
-        if (devices.isEmpty()) {
-            SettingsMenuRow(
-                icon = Icons.Rounded.PhonelinkErase,
-                title = stringResource(R.string.settings_not_paired),
-                subtitle = stringResource(R.string.settings_not_paired_hint),
-            )
-        } else {
-            devices.forEach { device ->
-                val active = device.rosterKey() == credential?.rosterKey()
+        GroupedPageTitle(stringResource(R.string.settings_connection))
+        if (current != null) {
+            GroupedSectionLabel(stringResource(R.string.settings_current_host))
+            GroupedCard {
                 SettingsDeviceRow(
-                    device = device,
-                    active = active,
-                    connected = active && state.connectionState == ConnectionState.Connected,
-                    onClick = {
-                        haptic.linearTick()
-                        if (!active) onSwitchDevice(device.rosterKey())
-                    },
+                    device = current,
+                    connection = state.connectionState,
                     onMore = {
                         haptic.tick()
-                        actionsFor = device
+                        actionsFor = current
                     },
+                )
+                GroupedDivider()
+                val canConnect = state.connectionState == ConnectionState.Disconnected ||
+                    state.connectionState == ConnectionState.Error
+                AnyaSheetActionRow(
+                    label = stringResource(if (canConnect) R.string.settings_reconnect else R.string.settings_disconnect),
+                    color = MaterialTheme.colorScheme.primary,
+                    onClick = if (canConnect) onConnect else onDisconnect,
                 )
             }
         }
 
-        SettingsActionRow(
-            icon = Icons.Rounded.Add,
-            title = stringResource(R.string.settings_add_device),
-            onClick = {
-                haptic.buttonPress()
-                onAddDevice()
-            },
-        )
-
-        if (credential != null) {
-            SettingsInfoRow(
-                label = stringResource(R.string.settings_host),
-                value = credential.host,
-            )
-            SettingsInfoRow(
-                label = stringResource(R.string.settings_port),
-                value = credential.port.toString(),
-            )
+        if (current == null && otherDevices.isEmpty()) {
+            GroupedSectionLabel(stringResource(R.string.settings_not_paired))
+            GroupedCard {
+                GeneralSettingsLink(
+                    title = stringResource(R.string.settings_go_pair),
+                    subtitle = stringResource(R.string.settings_not_paired_hint),
+                    onClick = addHost,
+                )
+            }
+        } else {
+            GroupedSectionLabel(stringResource(if (current == null) R.string.settings_devices else R.string.settings_other_hosts))
+            GroupedCard {
+                otherDevices.forEach { device ->
+                    SettingsDeviceRow(
+                        device = device,
+                        onSwitch = {
+                            haptic.linearTick()
+                            onSwitchDevice(device.rosterKey())
+                        },
+                        onMore = {
+                            haptic.tick()
+                            actionsFor = device
+                        },
+                    )
+                    GroupedDivider()
+                }
+                GeneralSettingsLink(
+                    title = stringResource(R.string.settings_add_device),
+                    icon = Icons.Rounded.Add,
+                    onClick = addHost,
+                )
+            }
         }
-
-        Spacer(modifier = Modifier.height(AnyaSpace.Lg))
-
-        if (canConnect) {
-            SettingsActionRow(
-                icon = Icons.Rounded.Refresh,
-                title = stringResource(R.string.settings_reconnect),
-                onClick = {
-                    haptic.buttonPress()
-                    onConnect()
-                },
-            )
-        }
-        if (canDisconnect) {
-            SettingsActionRow(
-                icon = Icons.Rounded.LinkOff,
-                title = stringResource(R.string.settings_disconnect),
-                onClick = {
-                    haptic.buttonPress()
-                    onDisconnect()
-                },
-            )
-        }
-        if (devices.isEmpty()) {
-            SettingsActionRow(
-                icon = Icons.Rounded.Link,
-                title = stringResource(R.string.settings_go_pair),
-                onClick = {
-                    haptic.buttonPress()
-                    onGoPair()
-                },
-            )
-        }
+        Spacer(Modifier.height(AnyaSpace.Xl))
     }
 
     actionsFor?.let { device ->
@@ -449,68 +374,50 @@ private fun ConnectionSettingsPage(
 @Composable
 private fun SettingsDeviceRow(
     device: DeviceCredential,
-    active: Boolean,
-    connected: Boolean,
-    onClick: () -> Unit,
+    connection: ConnectionState? = null,
+    onSwitch: (() -> Unit)? = null,
     onMore: () -> Unit,
 ) {
+    val name = device.resolvedDisplayName()
+    val endpoint = if (connection == ConnectionState.Connected) device.transportEndpoint() else device
+    val address = if (':' in endpoint.host && !endpoint.host.startsWith('[')) "[${endpoint.host}]" else endpoint.host
+    val switchLabel = stringResource(R.string.settings_switch_host)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Lg),
     ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(
-                    if (active) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                ),
-            contentAlignment = Alignment.Center,
+        Column(
+            modifier = Modifier.weight(1f)
+                .then(if (onSwitch != null) Modifier.clickable(role = Role.Button, onClickLabel = switchLabel, onClick = onSwitch) else Modifier)
+                .padding(start = AnyaSpace.Lg, top = AnyaSpace.Md, bottom = AnyaSpace.Md, end = AnyaSpace.Sm),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Computer,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(22.dp),
-            )
+            Text(name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text("$address:${endpoint.port}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (connection != null) {
+                Row(
+                    modifier = Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val color = when (connection) {
+                        ConnectionState.Connected -> AnyaColors.Success
+                        ConnectionState.Error -> AnyaColors.Danger
+                        ConnectionState.Connecting, ConnectionState.Reconnecting -> AnyaColors.Info
+                        ConnectionState.Disconnected -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+                    Text(stringResource(connection.label), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+                }
+                if (connection == ConnectionState.Error) {
+                    Text(stringResource(R.string.settings_hint_error), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = device.resolvedDisplayName(),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = when {
-                    connected -> stringResource(R.string.settings_device_connected)
-                    active -> stringResource(R.string.settings_device_current)
-                    else -> device.host
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (connected) AnyaColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (active) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        IconButton(onClick = onMore) {
+        IconButton(onClick = onMore, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = Icons.Rounded.MoreHoriz,
-                contentDescription = stringResource(R.string.settings_device_actions),
+                contentDescription = stringResource(R.string.settings_named_device_actions, name),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -732,85 +639,101 @@ public fun HostSwitcherSheet(
     }
 }
 
+private enum class GeneralChooser { Theme, Language }
+
+private val AppTheme.optionLabel: Int get() = when (this) {
+    AppTheme.System -> R.string.settings_theme_system
+    AppTheme.Light -> R.string.settings_theme_light
+    AppTheme.Dark -> R.string.settings_theme_dark
+}
+
+private val AppLanguage.optionLabel: Int get() = when (this) {
+    AppLanguage.System -> R.string.settings_language_system
+    AppLanguage.Chinese -> R.string.settings_language_chinese
+    AppLanguage.English -> R.string.settings_language_english
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GeneralSettingsPage(
     language: AppLanguage,
     theme: AppTheme,
-    showThinking: Boolean,
     onLanguageChange: (AppLanguage) -> Unit,
     onThemeChange: (AppTheme) -> Unit,
-    onShowThinkingChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val haptic = rememberAnyaHaptics()
+    var chooser by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<GeneralChooser?>(null) }
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
     ) {
-        SettingsSectionLabel(stringResource(R.string.settings_theme))
-        SettingsSelectRow(
-            title = stringResource(R.string.settings_theme_system),
-            selected = theme == AppTheme.System,
-            onSelect = {
-                haptic.tick()
-                if (theme != AppTheme.System) onThemeChange(AppTheme.System)
-            },
-        )
-        SettingsSelectRow(
-            title = stringResource(R.string.settings_theme_light),
-            selected = theme == AppTheme.Light,
-            onSelect = {
-                haptic.tick()
-                if (theme != AppTheme.Light) onThemeChange(AppTheme.Light)
-            },
-        )
-        SettingsSelectRow(
-            title = stringResource(R.string.settings_theme_dark),
-            selected = theme == AppTheme.Dark,
-            onSelect = {
-                haptic.tick()
-                if (theme != AppTheme.Dark) onThemeChange(AppTheme.Dark)
-            },
-        )
-        Spacer(modifier = Modifier.height(AnyaSpace.Md))
-        SettingsSectionLabel(stringResource(R.string.settings_language))
-        SettingsSelectRow(
-            title = stringResource(R.string.settings_language_system),
-            subtitle = stringResource(R.string.settings_language_system_hint),
-            selected = language == AppLanguage.System,
-            onSelect = {
-                haptic.tick()
-                if (language != AppLanguage.System) onLanguageChange(AppLanguage.System)
-            },
-        )
-        SettingsSelectRow(
-            title = stringResource(R.string.settings_language_chinese),
-            selected = language == AppLanguage.Chinese,
-            onSelect = {
-                haptic.tick()
-                if (language != AppLanguage.Chinese) onLanguageChange(AppLanguage.Chinese)
-            },
-        )
-        SettingsSelectRow(
-            title = stringResource(R.string.settings_language_english),
-            selected = language == AppLanguage.English,
-            onSelect = {
-                haptic.tick()
-                if (language != AppLanguage.English) onLanguageChange(AppLanguage.English)
-            },
-        )
-        Spacer(modifier = Modifier.height(AnyaSpace.Md))
-        SettingsSectionLabel(stringResource(R.string.settings_chat_display))
-        SettingsSwitchRow(
-            title = stringResource(R.string.settings_thinking_title),
-            subtitle = stringResource(R.string.settings_thinking_subtitle),
-            checked = showThinking,
-            onCheckedChange = { enabled ->
-                haptic.tick()
-                onShowThinkingChange(enabled)
-            },
-        )
+        GroupedPageTitle(stringResource(R.string.settings_general))
+        GroupedSectionLabel(stringResource(R.string.settings_display_language))
+        GroupedCard {
+            GeneralSettingsLink(
+                title = stringResource(R.string.settings_theme),
+                value = stringResource(theme.optionLabel),
+                onClick = { chooser = GeneralChooser.Theme },
+            )
+            GroupedDivider()
+            GeneralSettingsLink(
+                title = stringResource(R.string.settings_language),
+                value = stringResource(language.optionLabel),
+                onClick = { chooser = GeneralChooser.Language },
+            )
+        }
+        GroupedSectionLabel(stringResource(R.string.task_notification_preferences))
+        GroupedCard { TaskNotificationSettings() }
+        GroupedSectionLabel(stringResource(R.string.settings_background))
+        GroupedCard { BackgroundConnectionSetting() }
+        Spacer(Modifier.height(24.dp))
+    }
+    chooser?.let { selection ->
+        ModalBottomSheet(
+            onDismissRequest = { chooser = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = groupedPageColor(),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                AnyaSheetHeader(stringResource(if (selection == GeneralChooser.Theme) R.string.settings_theme else R.string.settings_language))
+                GroupedCard {
+                    Column(Modifier.selectableGroup()) {
+                        when (selection) {
+                            GeneralChooser.Theme -> AppTheme.entries.forEachIndexed { index, option ->
+                                if (index > 0) GroupedDivider()
+                                SettingsSelectRow(
+                                    title = stringResource(option.optionLabel),
+                                    selected = theme == option,
+                                    onSelect = {
+                                        haptic.tick()
+                                        chooser = null
+                                        if (theme != option) onThemeChange(option)
+                                    },
+                                )
+                            }
+                            GeneralChooser.Language -> AppLanguage.entries.forEachIndexed { index, option ->
+                                if (index > 0) GroupedDivider()
+                                SettingsSelectRow(
+                                    title = stringResource(option.optionLabel),
+                                    subtitle = if (option == AppLanguage.System) stringResource(R.string.settings_language_system_hint) else null,
+                                    selected = language == option,
+                                    onSelect = {
+                                        haptic.tick()
+                                        chooser = null
+                                        if (language != option) onLanguageChange(option)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1027,62 +950,36 @@ private fun SettingsSectionLabel(text: String) {
 }
 
 @Composable
-private fun SettingsMenuRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: (() -> Unit)? = null,
-    showBadge: Boolean = false,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Lg),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(22.dp),
-            )
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (showBadge) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-        }
-        if (showBadge) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(AnyaColors.Danger),
-            )
-        }
-        trailing?.invoke()
+private fun BackgroundConnectionSetting() {
+    val context = LocalContext.current
+    val power = context.getSystemService(android.os.PowerManager::class.java)
+    var allowed by remember(context) { mutableStateOf(power.isIgnoringBatteryOptimizations(context.packageName)) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(context) {
+        allowed = power.isIgnoringBatteryOptimizations(context.packageName)
+        onPauseOrDispose { }
     }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        allowed = power.isIgnoringBatteryOptimizations(context.packageName)
+    }
+    GeneralSettingsLink(
+        title = stringResource(R.string.settings_battery_optimization),
+        subtitle = stringResource(if (allowed) R.string.settings_battery_allowed else R.string.settings_battery_subtitle),
+        onClick = {
+            val appUri = android.net.Uri.fromParts("package", context.packageName, null)
+            val intent = if (allowed) {
+                android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            } else {
+                android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, appUri)
+            }
+            try {
+                launcher.launch(intent)
+            } catch (_: android.content.ActivityNotFoundException) {
+                launcher.launch(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appUri))
+            } catch (_: SecurityException) {
+                launcher.launch(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appUri))
+            }
+        },
+    )
 }
 
 @Composable
@@ -1137,13 +1034,9 @@ private fun SettingsSelectRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(AnyaSpace.ControlRadius))
-            .background(
-                if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                else Color.Transparent,
-            )
-            .clickable(onClick = onSelect)
-            .padding(horizontal = AnyaSpace.Sm, vertical = AnyaSpace.Md),
+            .heightIn(min = 48.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Md),
     ) {
@@ -1151,7 +1044,7 @@ private fun SettingsSelectRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             if (!subtitle.isNullOrBlank()) {
@@ -1166,14 +1059,50 @@ private fun SettingsSelectRow(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onBackground,
+                tint = MaterialTheme.colorScheme.primary,
             )
         }
     }
 }
 
 @Composable
-private fun SettingsSwitchRow(
+internal fun GeneralSettingsLink(
+    title: String,
+    subtitle: String? = null,
+    value: String? = null,
+    icon: ImageVector? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (icon != null) {
+            Box(
+                modifier = Modifier.size(28.dp).clip(RoundedCornerShape(7.dp)).background(groupedPageColor()),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        if (value != null) {
+            Text(value, modifier = Modifier.weight(1f), textAlign = TextAlign.End,
+                style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+internal fun SettingsSwitchRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -1182,9 +1111,9 @@ private fun SettingsSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(AnyaSpace.ControlRadius))
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = AnyaSpace.Sm, vertical = AnyaSpace.Md),
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Md),
     ) {
@@ -1192,7 +1121,7 @@ private fun SettingsSwitchRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             if (!subtitle.isNullOrBlank()) {
@@ -1205,13 +1134,13 @@ private fun SettingsSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
         )
     }
 }
 
 @Composable
-private fun SettingsActionRow(
+internal fun SettingsActionRow(
     icon: ImageVector,
     title: String,
     onClick: () -> Unit,

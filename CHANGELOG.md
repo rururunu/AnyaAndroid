@@ -2,6 +2,11 @@
 
 All notable Companion releases. Desktop Anya has its own changelog in [rururunu/Anya](https://github.com/rururunu/Anya).
 
+## [0.3.1](./release/v0.3.1.md) - 2026-11-27
+
+- Open scheduled task chats from the home screen. Mobile chat shows replies, questions, and approvals. Execution details are available on desktop.
+- With desktop Anya v0.3.1, file offers and completion notifications return to the requesting phone. Reconnecting retrieves queued results.
+
 ## [0.3.0] - 2026-11-24
 
 Link pairing, catch-up for offers missed while offline, and a tighter reconnect loop.

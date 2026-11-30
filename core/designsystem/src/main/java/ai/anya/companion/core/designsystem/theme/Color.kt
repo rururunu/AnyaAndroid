@@ -15,6 +15,7 @@ public object AnyaColors {
 
     public val CanvasDark: Color = Color(0xFF1F1F1F)
     public val SurfaceDark: Color = Color(0xFF252526)
+    public val GroupedBackgroundDark: Color = Color(0xFF141415)
     public val InkDark: Color = Color(0xFFF3F4F6)
     public val MutedDark: Color = Color(0xFFB7BCC5)
     public val FaintDark: Color = Color(0xFF858B96)

@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import ai.anya.companion.core.common.result.AnyaResult
 import ai.anya.companion.core.common.result.userMessage
-import ai.anya.companion.core.domain.repository.ChatDisplayRepository
 import ai.anya.companion.core.domain.repository.ConnectionRepository
 import ai.anya.companion.core.domain.repository.ConnectionState
 import ai.anya.companion.core.domain.download.FileDownloadManager
@@ -35,7 +34,6 @@ import ai.anya.companion.core.model.session.ChatMessage
 import ai.anya.companion.core.model.session.ChatMode
 import ai.anya.companion.core.model.session.ChatModelInfo
 import ai.anya.companion.core.model.session.ChatRole
-import ai.anya.companion.core.model.session.MessageCacheUsage
 import ai.anya.companion.core.model.session.MessageStatus
 import ai.anya.companion.core.model.session.PlanTaskItem
 import ai.anya.companion.core.model.session.SessionCheckpoint
@@ -84,20 +82,16 @@ public const val NewChatSessionId: String = "new"
 /** Page size requested when pulling older history on scroll-to-top. */
 private const val HISTORY_PAGE_SIZE = 40
 
-/** Scroll-to-top paging state for the open session. */
-private data class HistoryPaging(
-    val loading: Boolean = false,
-    val hasMore: Boolean = true,
-)
-
 public data class ChatUiState(
     public val sessionId: String,
     public val title: String = "",
     public val workspaceName: String? = null,
     public val messages: List<ChatMessage> = emptyList(),
     public val draft: String = "",
+    public val quote: MessageQuote? = null,
     public val sending: Boolean = false,
     public val busy: Boolean = false,
+    public val taskPhase: ai.anya.companion.core.domain.download.PhoneTaskActivity? = null,
     public val activeAssistantMessageId: String? = null,
     public val pendingAsk: PendingApproval? = null,
     public val error: String? = null,
@@ -113,15 +107,14 @@ public data class ChatUiState(
     /** True while an older page of history is being pulled in on scroll-to-top. */
     public val isLoadingOlder: Boolean = false,
     /** False once a page came back short, or when the desktop cannot page history at all. */
-    public val hasMoreHistory: Boolean = true,
+    public val olderCursor: String? = null,
+    public val hasMoreHistory: Boolean = false,
     /** Turns whose execution process is being fetched because the user expanded them. */
     public val detailLoadingIds: Set<String> = emptySet(),
     /** Gateway link state — drives the disconnect banner and blocks actions below. */
     public val connectionState: ConnectionState = ConnectionState.Disconnected,
     /** Rewind points keyed by the user message that started the turn. */
     public val checkpointsByUserMessage: Map<String, SessionCheckpoint> = emptyMap(),
-    /** DeepSeek prompt-cache usage per assistant message. */
-    public val cacheUsages: Map<String, MessageCacheUsage> = emptyMap(),
     /** True while a rewind round-trips to the desktop. */
     public val rewinding: Boolean = false,
     /** Reference images attached via "以此图编辑", sent as markdown ahead of the draft. */
@@ -140,7 +133,6 @@ public data class ChatUiState(
     /** Mid-turn staged queue shared with desktop. */
     public val stagedMessages: List<String> = emptyList(),
     /** Whether the model's reasoning is rendered in the transcript (Settings → Chat display). */
-    public val showThinking: Boolean = false,
 )
 
 /**
@@ -192,10 +184,9 @@ public data class LocalUploadItem(
     public val size: Long,
 )
 
-/** Checkpoints + cache usage + rewind flag, folded into the state after the main combine. */
+/** Checkpoints + rewind flag, folded into the state after the main combine. */
 private data class TurnExtras(
     val checkpointsByUserMessage: Map<String, SessionCheckpoint> = emptyMap(),
-    val cacheUsages: Map<String, MessageCacheUsage> = emptyMap(),
     val rewinding: Boolean = false,
     val imageEditRefs: List<ImageEditRef> = emptyList(),
 )
@@ -224,7 +215,6 @@ public class ChatViewModel @Inject constructor(
     observeApprovals: ObserveApprovalsUseCase,
     private val sessionRepository: SessionRepository,
     private val connectionRepository: ConnectionRepository,
-    private val chatDisplayRepository: ChatDisplayRepository,
     private val loadHistory: LoadHistoryUseCase,
     private val loadOlderHistory: LoadOlderHistoryUseCase,
     private val loadMessageDetail: LoadMessageDetailUseCase,
@@ -257,7 +247,9 @@ public class ChatViewModel @Inject constructor(
     private val activeSessionId =
         MutableStateFlow(routeSessionId.takeUnless { it == NewChatSessionId })
 
+    private val draftSessionId = "session-${UUID.randomUUID()}"
     private val draft = MutableStateFlow("")
+    private val quote = MutableStateFlow<MessageQuote?>(null)
     private val sending = MutableStateFlow(false)
     private val error = MutableStateFlow<String?>(null)
     private val planApprovedMessageIds = MutableStateFlow<Set<String>>(emptySet())
@@ -266,7 +258,7 @@ public class ChatViewModel @Inject constructor(
      * Starts optimistically at "more available" so the first scroll-to-top pulls a page; a short
      * page — or a desktop that cannot page history — turns it off.
      */
-    private val historyPaging = MutableStateFlow(HistoryPaging())
+    private val loadingOlder = MutableStateFlow(false)
     /** Message ids whose on-demand detail fetch is in flight. */
     private val detailLoadingIds = MutableStateFlow<Set<String>>(emptySet())
     private val _attachCatalog = MutableStateFlow(AttachCatalogUiState())
@@ -304,8 +296,13 @@ public class ChatViewModel @Inject constructor(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    private val olderCursor = activeSessionId.flatMapLatest { sid ->
+        sessionRepository.olderCursor(sid ?: draftSessionId)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     private val sessionMessages = activeSessionId.flatMapLatest { sid ->
-        if (sid == null) flowOf(emptyList()) else observeMessages(sid)
+        observeMessages(sid ?: draftSessionId)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -333,15 +330,13 @@ public class ChatViewModel @Inject constructor(
         } else {
             combine(
                 sessionRepository.checkpoints(sid),
-                sessionRepository.cacheUsages(sid),
                 rewinding,
                 imageEditRefs,
-            ) { checkpoints, usages, busy, refs ->
+            ) { checkpoints, busy, refs ->
                 TurnExtras(
                     checkpointsByUserMessage = checkpoints
                         .filter { !it.userMessageId.isNullOrBlank() }
                         .associateBy { it.userMessageId!! },
-                    cacheUsages = usages,
                     rewinding = busy,
                     imageEditRefs = refs,
                 )
@@ -424,8 +419,10 @@ public class ChatViewModel @Inject constructor(
             historyLoading = c.historyLoading,
             connectionState = c.connectionState,
         )
-    }.combine(historyPaging) { state, paging ->
-        state.copy(isLoadingOlder = paging.loading, hasMoreHistory = paging.hasMore)
+    }.combine(olderCursor) { state, cursor ->
+        state.copy(olderCursor = cursor, hasMoreHistory = cursor != null)
+    }.combine(loadingOlder) { state, loading ->
+        state.copy(isLoadingOlder = loading)
     }.combine(detailLoadingIds) { state, ids ->
         state.copy(detailLoadingIds = ids)
     }.stateIn(
@@ -443,6 +440,11 @@ public class ChatViewModel @Inject constructor(
         if (sid == null) flowOf(emptyList()) else sessionRepository.stagedMessages(sid)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val taskPhase = activeSessionId.flatMapLatest { sid ->
+        sessionRepository.taskPhase(sid ?: draftSessionId)
+    }
+
     public val state: StateFlow<ChatUiState> = combine(
         baseState,
         turnExtras,
@@ -452,7 +454,6 @@ public class ChatViewModel @Inject constructor(
     ) { base, extras, imageCompose, imageOptions, previews ->
         base.copy(
             checkpointsByUserMessage = extras.checkpointsByUserMessage,
-            cacheUsages = extras.cacheUsages,
             rewinding = extras.rewinding,
             imageEditRefs = extras.imageEditRefs,
             imageGenCompose = imageCompose,
@@ -460,10 +461,11 @@ public class ChatViewModel @Inject constructor(
             imagePreviews = previews.values.toList(),
         )
     }.let { coreFlow ->
-        combine(coreFlow, stagedFlow, chatDisplayRepository.showThinking) { base, staged, showThinking ->
+        combine(coreFlow, stagedFlow, quote, taskPhase) { base, staged, selectedQuote, phase ->
             base.copy(
+                taskPhase = phase,
                 stagedMessages = staged,
-                showThinking = showThinking,
+                quote = selectedQuote,
             )
         }
     }.stateIn(
@@ -484,16 +486,14 @@ public class ChatViewModel @Inject constructor(
      */
     public fun loadOlderMessages() {
         val sid = activeSessionId.value ?: return
-        val paging = historyPaging.value
-        if (paging.loading || !paging.hasMore) return
-        val oldest = state.value.messages.firstOrNull() ?: return
-        historyPaging.value = paging.copy(loading = true)
+        val cursor = state.value.olderCursor ?: return
+        if (!loadingOlder.compareAndSet(false, true)) return
         viewModelScope.launch {
-            val hasMore = when (val loaded = loadOlderHistory(sid, oldest.id, HISTORY_PAGE_SIZE)) {
-                is AnyaResult.Success -> loaded.data
-                is AnyaResult.Failure, null -> false
+            try {
+                loadOlderHistory(sid, cursor, HISTORY_PAGE_SIZE)?.onFailure { error.value = it.userMessage }
+            } finally {
+                loadingOlder.value = false
             }
-            historyPaging.value = HistoryPaging(loading = false, hasMore = hasMore)
         }
     }
 
@@ -654,7 +654,7 @@ public class ChatViewModel @Inject constructor(
                     if (sid != null) {
                         historyLoading.value = true
                         try {
-                            loadHistory(sid)
+                            loadHistory(sid).onFailure { error.value = it.userMessage }
                         } finally {
                             historyLoading.value = false
                         }
@@ -751,6 +751,14 @@ public class ChatViewModel @Inject constructor(
             .firstOrNull { it.offerId == offerId }
             ?: return
         if (file.status == SharedFileStatus.Ready || file.status == SharedFileStatus.Pending) return
+        if (offerId.startsWith("present-")) {
+            sessionRepository.upsertLocalSharedMessage(
+                ChatMessage(
+                    id = "shared-$offerId", sessionId = sid, role = ChatRole.System,
+                    content = "", createdAtEpochMs = System.currentTimeMillis(), sharedFiles = listOf(file),
+                ),
+            )
+        }
         sessionRepository.patchLocalSharedFile(sid, offerId) { current ->
             current.copy(status = SharedFileStatus.Pending, error = null)
         }
@@ -803,31 +811,43 @@ public class ChatViewModel @Inject constructor(
 
     public fun onDraftChange(value: String) = draft.update { value }
 
+    public fun selectQuote(value: MessageQuote?) {
+        if (activeSessionId.value?.startsWith("session-task-") == true) quote.value = value
+    }
+
     public fun send() {
-        val text = draft.value.trim()
-        if (text.isEmpty()) return
+        val originalDraft = draft.value
+        val text = originalDraft.trim()
+        if (text.isEmpty() || sending.value) return
         if (!requireConnectedOrWarn()) return
         val compose = state.value.compose
         val target = activeSessionId.value
         // Desktop `formatAttachedImagesForMessage`: reference images lead, prompt follows.
         val refs = imageEditRefs.value
-        val message = if (refs.isEmpty()) text else refs.joinToString("\n") { it.toMarkdown() } + "\n" + text
+        val body = if (refs.isEmpty()) text else refs.joinToString("\n") { it.toMarkdown() } + "\n" + text
+        val selectedQuote = quote.value
+        val message = selectedQuote?.attach(body) ?: body
+        fun clearSentDraft() {
+            draft.compareAndSet(originalDraft, "")
+            quote.compareAndSet(selectedQuote, null)
+            imageEditRefs.compareAndSet(refs, emptyList())
+        }
         // Mid-turn: stage into the shared queue (synced with desktop), don't soft-inject.
         if (state.value.busy && target != null) {
             viewModelScope.launch {
                 error.value = null
                 when (val result = sessionRepository.pushStaged(target, message)) {
                     is AnyaResult.Success -> {
-                        draft.value = ""
-                        imageEditRefs.value = emptyList()
+                        clearSentDraft()
                     }
                     is AnyaResult.Failure -> error.value = result.error.userMessage
                 }
             }
             return
         }
+        sending.value = true
+        clearSentDraft()
         viewModelScope.launch {
-            sending.value = true
             error.value = null
             val imageGen = if (compose.chatMode == ChatMode.Image) {
                 state.value.imageGenCompose.toWire(state.value.imageGenOptions.styles)
@@ -836,7 +856,7 @@ public class ChatViewModel @Inject constructor(
             }
             when (
                 val result = sendChatMessage(
-                    target,
+                    target ?: draftSessionId,
                     message,
                     compose.chatMode,
                     compose.toolApprovalMode,
@@ -847,13 +867,18 @@ public class ChatViewModel @Inject constructor(
                 )
             ) {
                 is AnyaResult.Success -> {
-                    draft.value = ""
-                    imageEditRefs.value = emptyList()
                     if (target == null) {
-                        adoptNewSession(result.data)
+                        activeSessionId.value = draftSessionId
+                        viewModelScope.launch { refreshNewSession(draftSessionId) }
                     }
                 }
-                is AnyaResult.Failure -> error.value = result.error.userMessage
+                is AnyaResult.Failure -> {
+                    if (draft.compareAndSet("", originalDraft)) {
+                        quote.compareAndSet(null, selectedQuote)
+                        imageEditRefs.compareAndSet(emptyList(), refs)
+                    }
+                    error.value = result.error.userMessage
+                }
             }
             sending.value = false
         }
@@ -905,6 +930,10 @@ public class ChatViewModel @Inject constructor(
     private suspend fun adoptNewSession(newSessionId: String) {
         if (newSessionId.isBlank() || activeSessionId.value != null) return
         activeSessionId.value = newSessionId
+        refreshNewSession(newSessionId)
+    }
+
+    private suspend fun refreshNewSession(newSessionId: String) {
         historyLoading.value = true
         try {
             loadHistory(newSessionId)

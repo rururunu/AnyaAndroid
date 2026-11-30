@@ -17,6 +17,8 @@
 | [更新日志](../CHANGELOG.zh-CN.md)           | 用户     | 各 tag 发了什么                                    |
 | 桌面 [技术架构总览](https://github.com/rururunu/Anya/blob/main/docs/architecture-overview.zh-CN.md) | 两端 | 网关在 Anya.exe 里的位置                           |
 
+[Android v0.3.4 发布说明](../release/v0.3.4.md)
+
 ```mermaid
 flowchart LR
   User[README] --> Arch[Companion 架构]

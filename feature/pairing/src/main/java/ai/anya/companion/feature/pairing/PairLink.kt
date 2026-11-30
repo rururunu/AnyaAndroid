@@ -56,6 +56,9 @@ public const val DefaultGatewayPort: Int = 8787
 public fun normalizePairingToken(raw: String): String =
     raw.trim().replace("-", "").replace(" ", "")
 
+internal fun bareScannedToken(raw: String): String? =
+    normalizePairingToken(raw).takeIf { it.isNotBlank() && !raw.contains("://") }
+
 /** Host field parsed from manual input, tolerating pasted URLs like `wss://x.com/remote/v1`. */
 public data class ManualHostInput(
     public val host: String,

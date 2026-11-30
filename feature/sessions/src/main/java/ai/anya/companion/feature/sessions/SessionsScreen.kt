@@ -55,7 +55,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import ai.anya.companion.core.designsystem.component.AnyaInlineLoadingMark
 import ai.anya.companion.core.designsystem.component.AnyaPullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -83,7 +82,21 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ai.anya.companion.core.designsystem.component.AnyaEmptyState
-import ai.anya.companion.core.designsystem.component.AnyaOverlayScaffold
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import ai.anya.companion.core.designsystem.component.GroupedCard
+import ai.anya.companion.core.designsystem.component.GroupedDivider
+import ai.anya.companion.core.designsystem.component.GroupedListRow
+import ai.anya.companion.core.designsystem.component.GroupedNavigationRow
+import ai.anya.companion.core.designsystem.component.GroupedPageScaffold
+import ai.anya.companion.core.designsystem.component.GroupedPageTitle
+import ai.anya.companion.core.designsystem.component.GroupedSectionLabel
 import ai.anya.companion.core.designsystem.component.AnyaGlassSegmentedControl
 import ai.anya.companion.core.designsystem.component.AnyaSegmentedControl
 import ai.anya.companion.core.designsystem.component.AnyaSheetActionRow
@@ -94,7 +107,6 @@ import com.kyant.backdrop.Backdrop
 import ai.anya.companion.core.designsystem.haptic.rememberAnyaHaptics
 import ai.anya.companion.core.designsystem.theme.AnyaColors
 import ai.anya.companion.core.designsystem.theme.AnyaSpace
-import ai.anya.companion.core.designsystem.theme.LocalDarkTheme
 import ai.anya.companion.core.model.session.AgentRunState
 import ai.anya.companion.core.model.session.ChatSessionSummary
 import ai.anya.companion.core.model.session.SessionSearchHit
@@ -103,7 +115,6 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.delay
 
 @Composable
 public fun SessionsRoute(
@@ -136,11 +147,13 @@ public fun SessionsSegmentHeader(
     modifier: Modifier = Modifier,
     selectedProgress: Float? = null,
     backdrop: Backdrop? = null,
+    includeScheduled: Boolean = true,
 ) {
-    val labels = listOf(
-        stringResource(R.string.sessions_ask),
-        stringResource(R.string.sessions_workspace),
-    )
+    val labels = buildList {
+        add(stringResource(R.string.sessions_ask))
+        add(stringResource(R.string.sessions_workspace))
+        if (includeScheduled) add(stringResource(R.string.sessions_scheduled))
+    }
     val layout = modifier
         .fillMaxWidth()
         .padding(horizontal = AnyaSpace.Screen)
@@ -152,7 +165,7 @@ public fun SessionsSegmentHeader(
         AnyaGlassSegmentedControl(
             backdrop = backdrop,
             options = labels,
-            selectedIndex = selectedIndex.coerceIn(0, 1),
+            selectedIndex = selectedIndex.coerceIn(labels.indices),
             selectedProgress = selectedProgress,
             onSelect = onSegmentSelect,
             modifier = layout,
@@ -160,7 +173,7 @@ public fun SessionsSegmentHeader(
     } else {
         AnyaSegmentedControl(
             options = labels,
-            selectedIndex = selectedIndex.coerceIn(0, 1),
+            selectedIndex = selectedIndex.coerceIn(labels.indices),
             selectedProgress = selectedProgress,
             onSelect = onSegmentSelect,
             modifier = layout,
@@ -170,8 +183,9 @@ public fun SessionsSegmentHeader(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-public fun SessionsAskContent(
+public fun SessionsListContent(
     state: SessionsUiState,
+    scheduled: Boolean,
     onOpenSession: (String) -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
@@ -194,8 +208,9 @@ public fun SessionsAskContent(
                 .padding(horizontal = AnyaSpace.Screen),
             indicatorTopInset = contentPaddingTop,
         ) {
-            QuickAskPane(
-                sessions = state.quickAskSessions,
+            SessionListPane(
+                sessions = if (scheduled) state.scheduledSessions else state.quickAskSessions,
+                scheduled = scheduled,
                 contentPaddingTop = contentPaddingTop,
                 onOpenSession = onOpenSession,
                 onLongPressSession = if (
@@ -394,15 +409,16 @@ public fun SessionsTabContent(
     onRenameWorkspace: ((String, String) -> Unit)? = null,
     onDismissActionError: (() -> Unit)? = null,
 ) {
-    val segment = segmentIndex.coerceIn(0, 1)
+    val segment = segmentIndex.coerceIn(0, 2)
     Column(modifier = Modifier.fillMaxSize()) {
         SessionsSegmentHeader(
             selectedIndex = segment,
             onSegmentSelect = onSegmentSelect,
         )
         when (segment) {
-            0 -> SessionsAskContent(
+            0, 2 -> SessionsListContent(
                 state = state,
+                scheduled = segment == 2,
                 onOpenSession = onOpenSession,
                 onRefresh = onRefresh,
                 onArchiveSession = onArchiveSession,
@@ -656,8 +672,9 @@ private fun RenameDialog(
 }
 
 @Composable
-internal fun QuickAskPane(
+internal fun SessionListPane(
     sessions: List<ChatSessionSummary>,
+    scheduled: Boolean = false,
     contentPaddingTop: Dp = 0.dp,
     onOpenSession: (String) -> Unit,
     onLongPressSession: ((ChatSessionSummary) -> Unit)? = null,
@@ -677,8 +694,8 @@ internal fun QuickAskPane(
         )
         AnyaEmptyState(
             icon = Icons.Outlined.ChatBubbleOutline,
-            title = stringResource(R.string.sessions_ask_empty_title),
-            subtitle = stringResource(R.string.sessions_ask_empty_subtitle),
+            title = stringResource(if (scheduled) R.string.sessions_scheduled_empty_title else R.string.sessions_ask_empty_title),
+            subtitle = stringResource(if (scheduled) R.string.sessions_scheduled_empty_subtitle else R.string.sessions_ask_empty_subtitle),
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -1004,7 +1021,7 @@ private fun StatusDot(
 }
 
 @Composable
-private fun statusLabel(runState: AgentRunState): String = when (runState) {
+internal fun statusLabel(runState: AgentRunState): String = when (runState) {
     AgentRunState.Idle -> stringResource(R.string.sessions_run_idle)
     AgentRunState.Streaming -> stringResource(R.string.sessions_run_streaming)
     AgentRunState.WaitingApproval -> stringResource(R.string.sessions_run_waiting_approval)
@@ -1020,7 +1037,7 @@ private fun statusColor(runState: AgentRunState): Color = when (runState) {
     AgentRunState.Error -> AnyaColors.Danger
 }
 
-private fun formatSessionTime(epochMs: Long): String {
+internal fun formatSessionTime(epochMs: Long): String {
     if (epochMs <= 0L) return "—"
     val date = Date(epochMs)
     val now = Calendar.getInstance()
@@ -1042,39 +1059,16 @@ private fun formatSessionTime(epochMs: Long): String {
     }
 }
 
-/**
- * Standalone search page (pushed from the main screen's search chip). The overlay
- * scaffold supplies the glass header with back + title; the panel below fills the
- * rest of the viewport. Search state is cleared when the page is popped.
- */
 @Composable
 public fun SessionSearchRoute(
     onBack: () -> Unit,
     onOpenSession: (sessionId: String, messageId: String?) -> Unit,
     viewModel: SessionsViewModel = hiltViewModel(),
 ) {
-    val searchState by viewModel.searchState.collectAsStateWithLifecycle()
-    val haptic = rememberAnyaHaptics()
-    DisposableEffect(Unit) {
-        onDispose { viewModel.clearSearch() }
-    }
-    AnyaOverlayScaffold(
-        onBack = onBack,
-        title = stringResource(R.string.sessions_search),
-    ) { padding ->
-        SessionSearchPanel(
-            state = searchState,
-            onQueryChange = viewModel::onSearchQueryChange,
-            onOpenSession = { sessionId, messageId ->
-                haptic.linearTick()
-                viewModel.clearSearch()
-                onOpenSession(sessionId, messageId)
-            },
-            modifier = Modifier
-                .padding(padding)
-                .fillMaxSize(),
-            fillViewport = true,
-        )
+    val state by viewModel.searchState.collectAsStateWithLifecycle()
+    val title = stringResource(R.string.sessions_search)
+    GroupedPageScaffold(title = title, onBack = onBack) {
+        SessionSearchPanel(state, viewModel::onSearchQueryChange, onOpenSession, Modifier.fillMaxSize(), fillViewport = true)
     }
 }
 
@@ -1084,247 +1078,150 @@ public fun SessionSearchPanel(
     onQueryChange: (String) -> Unit,
     onOpenSession: (sessionId: String, messageId: String?) -> Unit,
     modifier: Modifier = Modifier,
-    // True when hosted as a full page: the scaffold supplies the title, and the
-    // results list fills the remaining viewport instead of capping at 480dp.
     fillViewport: Boolean = false,
 ) {
-    val focusRequester = remember { FocusRequester() }
+    val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val haptic = rememberAnyaHaptics()
+    val results = rememberLazyListState()
+    var focusedOnce by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        delay(80)
-        focusRequester.requestFocus()
-        keyboard?.show()
+        if (!focusedOnce) {
+            focus.requestFocus()
+            keyboard?.show()
+            focusedOnce = true
+        }
     }
-
+    var previousQuery by rememberSaveable { mutableStateOf(state.query) }
+    LaunchedEffect(state.query) {
+        if (previousQuery != state.query) {
+            previousQuery = state.query
+            results.scrollToItem(0)
+        }
+    }
+    val groups = remember(state.results) { state.results.groupBy { it.matchKind } }
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = AnyaSpace.Screen)
-            .navigationBarsPadding()
-            .padding(bottom = AnyaSpace.Md),
-        verticalArrangement = Arrangement.spacedBy(AnyaSpace.Md),
+        modifier = modifier.fillMaxWidth().imePadding().navigationBarsPadding()
+            .padding(horizontal = AnyaSpace.Lg).padding(bottom = AnyaSpace.Sm),
+        verticalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
     ) {
-        if (!fillViewport) {
-            AnyaSheetHeader(
-                title = stringResource(R.string.sessions_search),
-                subtitle = stringResource(R.string.sessions_search_help),
-            )
-        }
-        if (fillViewport) {
-            SearchQueryField(
-                query = state.query,
-                onQueryChange = onQueryChange,
-                isSearching = state.isSearchingMessages,
-                focusRequester = focusRequester,
-                onSearch = { keyboard?.hide() },
-            )
-        } else {
-            // Sheet form: the field sits in an opaque card, like the rest of the HIG sheet.
-            AnyaSheetCard {
-                SearchQueryField(
-                    query = state.query,
-                    onQueryChange = onQueryChange,
-                    isSearching = state.isSearchingMessages,
-                    focusRequester = focusRequester,
-                    onSearch = { keyboard?.hide() },
-                    modifier = Modifier.padding(AnyaSpace.Md),
-                )
-            }
-        }
-
-        when {
-            state.query.isBlank() -> Unit
-            state.results.isEmpty() && !state.isSearchingMessages -> {
-                AnyaEmptyState(
-                    icon = Icons.Rounded.Search,
-                    title = stringResource(R.string.sessions_search_empty_title),
-                    subtitle = stringResource(R.string.sessions_search_empty_subtitle),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = AnyaSpace.Xl),
-                )
-            }
-            else -> {
-                LazyColumn(
-                    modifier = if (fillViewport) {
-                        Modifier.fillMaxWidth().weight(1f)
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 480.dp)
+        GroupedPageTitle(stringResource(if (fillViewport) R.string.sessions_search else R.string.sessions_search_archived))
+        GroupedCard {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(start = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Rounded.Search, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                val hint = stringResource(R.string.sessions_search_hint)
+                BasicTextField(
+                    value = state.query, onValueChange = onQueryChange,
+                    modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = hint },
+                    singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                    decorationBox = { inner ->
+                        Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                            if (state.query.isEmpty()) Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            inner()
+                        }
                     },
-                    verticalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
-                    contentPadding = PaddingValues(bottom = AnyaSpace.Sm),
-                ) {
-                    items(state.results, key = { "${it.matchKind}-${it.session.id}" }) { hit ->
-                        SearchResultCard(
-                            hit = hit,
-                            onClick = {
-                                haptic.linearTick()
-                                onOpenSession(hit.session.id, hit.messageId)
-                            },
-                        )
+                )
+                if (state.query.isNotEmpty()) {
+                    IconButton(onClick = {
+                        onQueryChange("")
+                        focus.requestFocus()
+                        keyboard?.show()
+                    }) {
+                        Icon(Icons.Rounded.Clear, stringResource(R.string.sessions_search_clear), Modifier.size(18.dp))
                     }
-                    if (state.isSearchingMessages) {
-                        item(key = "searching") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = AnyaSpace.Sm),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
-                            ) {
-                                AnyaInlineLoadingMark(size = 14.dp)
-                                Text(
-                                    text = stringResource(R.string.sessions_searching_messages),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                }
+            }
+        }
+        LazyColumn(
+            state = results,
+            modifier = if (fillViewport) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().heightIn(max = 480.dp),
+            contentPadding = PaddingValues(bottom = AnyaSpace.Sm),
+        ) {
+            if (state.query.isBlank()) {
+                item {
+                    Text(stringResource(R.string.sessions_search_help), Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                for ((kind, hits) in groups) {
+                    item(key = "heading-${kind.name}") {
+                        GroupedSectionLabel(stringResource(if (kind == SessionSearchMatchKind.Title) R.string.sessions_match_title else R.string.sessions_match_message))
+                    }
+                    itemsIndexed(hits, key = { _, hit -> "${kind.name}:${hit.session.id}" }) { index, hit ->
+                        GroupedListRow(first = index == 0, last = index == hits.lastIndex) {
+                            Column {
+                                if (index > 0) GroupedDivider()
+                                SearchResultRow(hit, state.query) {
+                                    haptic.linearTick()
+                                    keyboard?.hide()
+                                    onOpenSession(hit.session.id, hit.messageId)
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchQueryField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    isSearching: Boolean,
-    focusRequester: FocusRequester,
-    onSearch: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val dark = LocalDarkTheme.current
-    val fill = if (dark) AnyaColors.FieldFillDark else AnyaColors.FieldFillLight
-    val placeholder = if (dark) AnyaColors.FieldPlaceholderDark else AnyaColors.FieldPlaceholderLight
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(AnyaSpace.ControlRadius))
-            .background(fill)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Search,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        BasicTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            modifier = Modifier
-                .weight(1f)
-                .focusRequester(focusRequester),
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                color = MaterialTheme.colorScheme.onBackground,
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-            decorationBox = { inner ->
-                Box {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.sessions_search_hint),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = placeholder,
-                        )
+                if (state.isSearchingMessages) {
+                    item(key = "loading") {
+                        Row(Modifier.padding(AnyaSpace.Lg), horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            AnyaInlineLoadingMark(size = 14.dp)
+                            Text(stringResource(R.string.sessions_searching_messages), style = MaterialTheme.typography.bodySmall)
+                        }
                     }
-                    inner()
+                } else if (state.searchFailed) {
+                    item(key = "error") {
+                        GroupedNavigationRow(stringResource(R.string.sessions_search_retry), { onQueryChange(state.query) })
+                    }
+                } else if (groups.isEmpty()) {
+                    item(key = "empty") {
+                        AnyaEmptyState(icon = Icons.Rounded.Search, title = stringResource(R.string.sessions_search_empty_title),
+                            subtitle = stringResource(R.string.sessions_search_empty_subtitle), modifier = Modifier.fillMaxWidth().padding(vertical = AnyaSpace.Xl))
+                    }
                 }
-            },
-        )
-        when {
-            isSearching -> AnyaInlineLoadingMark(size = 16.dp)
-            query.isNotEmpty() -> {
-                Icon(
-                    imageVector = Icons.Rounded.Clear,
-                    contentDescription = stringResource(R.string.sessions_search_clear),
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clickable { onQueryChange("") },
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
 }
 
 @Composable
-private fun SearchResultCard(
-    hit: SessionSearchHit,
-    onClick: () -> Unit,
-) {
-    val matchLabel = when (hit.matchKind) {
-        SessionSearchMatchKind.Title -> stringResource(R.string.sessions_match_title)
-        SessionSearchMatchKind.Message -> stringResource(R.string.sessions_match_message)
-    }
+private fun SearchResultRow(hit: SessionSearchHit, query: String, onClick: () -> Unit) {
+    val title = hit.session.title.ifBlank { stringResource(R.string.sessions_delete_untitled) }
+    val meta = listOfNotNull(formatSessionTime(hit.session.updatedAtEpochMs), hit.session.workspaceName?.takeIf { it.isNotBlank() })
+    val highlight = SpanStyle(
+        color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold,
+        background = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+    )
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(AnyaSpace.CardRadius))
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = AnyaSpace.Lg, vertical = AnyaSpace.Md),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Text(
-            text = hit.session.title.ifBlank { stringResource(R.string.sessions_delete_untitled) },
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Text(highlightMatches(title, query, highlight), style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (hit.matchKind == SessionSearchMatchKind.Message && hit.snippet.isNotBlank()) {
-            Text(
-                text = hit.snippet,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(highlightMatches(hit.snippet, query, highlight), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(AnyaSpace.Sm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = formatSessionTime(hit.session.updatedAtEpochMs),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = "·",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = matchLabel,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            hit.session.workspaceName?.takeIf { it.isNotBlank() }?.let { name ->
-                Text(
-                    text = "·",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = name,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Text(meta.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+private fun highlightMatches(text: String, query: String, style: SpanStyle) = buildAnnotatedString {
+    append(text)
+    val needle = query.trim()
+    if (needle.isEmpty()) return@buildAnnotatedString
+    var start = text.indexOf(needle, ignoreCase = true)
+    while (start >= 0) {
+        val end = start + needle.length
+        addStyle(style, start, end)
+        start = text.indexOf(needle, end, ignoreCase = true)
     }
 }

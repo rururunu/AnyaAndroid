@@ -72,8 +72,8 @@ internal fun Project.configureAndroidHilt() {
 internal fun ApplicationExtension.configureAppDefaults() {
     defaultConfig.targetSdk = AnyaTargetSdk
     defaultConfig.applicationId = "ai.anya.companion"
-    defaultConfig.versionCode = 11
-    defaultConfig.versionName = "0.3.0"
+    defaultConfig.versionCode = 15
+    defaultConfig.versionName = "0.3.4"
 }
 
 internal fun ApplicationExtension.configureReleaseSigning(project: Project) {

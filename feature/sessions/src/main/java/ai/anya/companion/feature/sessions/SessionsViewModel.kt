@@ -19,19 +19,15 @@ import ai.anya.companion.core.model.approval.PendingApproval
 import ai.anya.companion.core.model.session.AgentRunState
 import ai.anya.companion.core.model.session.ChatSessionSummary
 import ai.anya.companion.core.model.session.SessionSearchHit
-import ai.anya.companion.core.model.session.SessionSearchMatchKind
 import ai.anya.companion.core.model.workspace.WorkspaceSummary
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -43,6 +39,7 @@ public data class WorkspaceGroup(
 public data class SessionsUiState(
     public val connectionState: ConnectionState = ConnectionState.Disconnected,
     public val quickAskSessions: List<ChatSessionSummary> = emptyList(),
+    public val scheduledSessions: List<ChatSessionSummary> = emptyList(),
     public val workspaceGroups: List<WorkspaceGroup> = emptyList(),
     public val pendingApprovals: List<PendingApproval> = emptyList(),
     public val expandedWorkspaceIds: Set<String> = emptySet(),
@@ -54,6 +51,7 @@ public data class SessionSearchUiState(
     public val query: String = "",
     public val results: List<SessionSearchHit> = emptyList(),
     public val isSearchingMessages: Boolean = false,
+    public val searchFailed: Boolean = false,
 )
 
 /** Running or waiting-on-user sessions sort above idle ones. */
@@ -82,9 +80,8 @@ public class SessionsViewModel @Inject constructor(
     private val refreshing = MutableStateFlow(false)
     private val actionError = MutableStateFlow<String?>(null)
 
-    private val _search = MutableStateFlow(SessionSearchUiState())
-    public val searchState: StateFlow<SessionSearchUiState> = _search.asStateFlow()
-    private var searchJob: Job? = null
+    private val search = SessionSearch(viewModelScope, sessionRepository, findSessionsByMessage, archived = false)
+    public val searchState: StateFlow<SessionSearchUiState> = search.state
 
     private val catalog = combine(
         sessionRepository.sessions,
@@ -113,13 +110,15 @@ public class SessionsViewModel @Inject constructor(
             }
             session.copy(runState = runState)
         }
-        val quickAsk = enriched
+        // Desktop uses this ID prefix for task conversations, including workspace-bound ones.
+        val (scheduled, ordinary) = enriched.partition { it.id.startsWith("session-task-") }
+        val quickAsk = ordinary
             .filter { it.workspaceId.isNullOrBlank() }
             .sortedWith(
                 compareByDescending<ChatSessionSummary> { it.isActive }
                     .thenByDescending { it.updatedAtEpochMs },
             )
-        val byWorkspace = enriched
+        val byWorkspace = ordinary
             .filter { !it.workspaceId.isNullOrBlank() }
             .groupBy { it.workspaceId!! }
         val groups = buildList {
@@ -141,6 +140,7 @@ public class SessionsViewModel @Inject constructor(
         SessionsUiState(
             connectionState = cat.connection,
             quickAskSessions = quickAsk,
+            scheduledSessions = scheduled.sortedByDescending { it.updatedAtEpochMs },
             workspaceGroups = groups,
             pendingApprovals = cat.pending,
             expandedWorkspaceIds = expandedIds,
@@ -233,49 +233,9 @@ public class SessionsViewModel @Inject constructor(
         }
     }
 
-    public fun onSearchQueryChange(query: String) {
-        _search.update { it.copy(query = query) }
-        searchJob?.cancel()
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
-            _search.update { it.copy(results = emptyList(), isSearchingMessages = false) }
-            return
-        }
-        searchJob = viewModelScope.launch {
-            val titleHits = sessionRepository.sessions.value
-                .filter { it.title.contains(trimmed, ignoreCase = true) }
-                .sortedByDescending { it.updatedAtEpochMs }
-                .map { session ->
-                    SessionSearchHit(
-                        session = session,
-                        matchKind = SessionSearchMatchKind.Title,
-                        snippet = session.title,
-                    )
-                }
-            _search.update {
-                it.copy(results = titleHits, isSearchingMessages = true)
-            }
-            delay(280)
-            if (!isActive) return@launch
-            val messageHits = findSessionsByMessage(
-                query = trimmed,
-                excludeSessionIds = titleHits.map { it.session.id }.toSet(),
-            ).sortedByDescending { it.session.updatedAtEpochMs }
-            if (!isActive) return@launch
-            _search.update {
-                it.copy(
-                    results = titleHits + messageHits,
-                    isSearchingMessages = false,
-                )
-            }
-        }
-    }
+    public fun onSearchQueryChange(query: String) = search.setQuery(query)
 
-    public fun clearSearch() {
-        searchJob?.cancel()
-        searchJob = null
-        _search.value = SessionSearchUiState()
-    }
+    public fun clearSearch() = search.setQuery("")
 
     private data class Catalog(
         val sessions: List<ChatSessionSummary>,
