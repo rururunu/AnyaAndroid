@@ -18,15 +18,15 @@ class PhoneTaskTrackerTest {
     private val waiting = PhoneTaskActivity.Waiting
 
     @Test fun onlyConfirmedEligibleSendsCreateActivities() {
-        for (mode in listOf(null, ChatMode.Ask)) tracker.acknowledged(tracker.begin("s", mode), "ignored")
+        tracker.acknowledged(tracker.begin("s", null), "ignored")
         tracker.acknowledged(tracker.begin("s", ChatMode.Agent), null)
         tracker.started("s", "desktop")
         tracker.status("s", AgentRunState.Streaming)
         assertTrue(updates.isEmpty())
-        for (mode in listOf(ChatMode.Agent, ChatMode.Plan, ChatMode.Image)) {
+        for (mode in listOf(ChatMode.Agent, ChatMode.Image)) {
             tracker.acknowledged(tracker.begin(mode.name, mode), mode.name)
         }
-        assertEquals(listOf("Agent" to running, "Plan" to running, "Image" to running), updates)
+        assertEquals(listOf("Agent" to running, "Image" to running), updates)
     }
 
     @Test fun completionBeforeAcknowledgementDoesNotReopenCard() {
@@ -37,7 +37,7 @@ class PhoneTaskTrackerTest {
     }
 
     @Test fun planGatedReplyStaysWaitingAcrossFinishAndReplay() {
-        val send = tracker.begin("s", ChatMode.Plan)
+        val send = tracker.begin("s", ChatMode.Agent)
         tracker.started("s", "plan")
         tracker.status("s", AgentRunState.WaitingApproval)
         tracker.end("s", "plan", allowWaiting = true)

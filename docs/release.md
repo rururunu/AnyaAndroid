@@ -15,19 +15,19 @@ If that file is missing, it falls back to the latest GitHub Release `.apk` asset
 | **Client URL**     | `releases/latest/download/latest.json` (latest non-prerelease) |
 
 App identity lives in `build-logic` `configureAppDefaults`: currently
-`versionName` `0.3.4`, `versionCode` `15`. Bump **both** on every store-less
+`versionName` `0.3.6`, `versionCode` `16`. Bump **both** on every store-less
 sideload.
 
 The checked-in [`../release/latest.json`](../release/latest.json) matches the
-local **v0.3.4** APK (`versionCode` 15, size and sha256 filled). Upload that
-file with `Anya-v0.3.4.apk`; do not reuse the v0.1.9 manifest.
+local **v0.3.6** APK (`versionCode` 16, size and sha256 filled). Upload that
+file with `Anya-v0.3.6.apk`; do not reuse the v0.3.4 manifest.
 
 ---
 
 ## Cut a release
 
-The steps below use the current identity, **0.3.4** / **v0.3.4**. First public
-tag was `v0.1.0`. Release notes for this cut: [`../release/v0.3.4.md`](../release/v0.3.4.md).
+The steps below use the current identity, **0.3.6** / **v0.3.6**. First public
+tag was `v0.1.0`. Release notes for this cut: [`../release/v0.3.6.md`](../release/v0.3.6.md).
 
 1. Bump `versionName` and `versionCode` in `build-logic`, then build a
    **release** APK (not `ai.anya.companion.debug`):
@@ -37,12 +37,12 @@ gradlew.bat :app:assembleRelease
 ```
 
 Output is typically `app/build/outputs/apk/release/app-release.apk`. Rename to
-**`Anya-v0.3.4.apk`**.
+**`Anya-v0.3.6.apk`**.
 
 2. Fill size and checksum into [`../release/latest.json`](../release/latest.json):
 
 ```powershell
-$apk = Get-Item .\release\Anya-v0.3.4.apk
+$apk = Get-Item .\release\Anya-v0.3.6.apk
 Get-FileHash $apk.FullName -Algorithm SHA256
 $apk.Length
 ```
@@ -53,9 +53,9 @@ Leave size and hash out only if the APK is not built yet — the client then
 skips those checks.
 
 3. On GitHub → [Releases](https://github.com/rururunu/AnyaAndroid/releases),
-   create tag **`v0.3.4`**.
-   - Body: changelog for that tag (see [`../CHANGELOG.md`](../CHANGELOG.md) and [`../release/v0.3.4.md`](../release/v0.3.4.md))
-   - Attach `Anya-v0.3.4.apk` and `latest.json` (filename must stay `latest.json`)
+   create tag **`v0.3.6`**.
+   - Body: changelog for that tag (see [`../CHANGELOG.md`](../CHANGELOG.md) and [`../release/v0.3.6.md`](../release/v0.3.6.md))
+   - Attach `Anya-v0.3.6.apk` and `latest.json` (filename must stay `latest.json`)
 
 4. Confirm `https://github.com/rururunu/AnyaAndroid/releases/latest/download/latest.json`
    and tap **Check for updates** in Companion → About.
@@ -64,7 +64,7 @@ skips those checks.
 
 | Field         | Required | Role                                      |
 | ------------- | -------- | ----------------------------------------- |
-| `version`     | yes      | Compared to `versionName` (`0.3.4`)       |
+| `version`     | yes      | Compared to `versionName` (`0.3.6`)       |
 | `versionCode` | yes      | Compared to Android `versionCode`         |
 | `apkUrl`      | yes      | Direct download URL for the APK           |
 | `notes`       | no       | Shown on About; notification uses 120 chars |
@@ -73,6 +73,6 @@ skips those checks.
 
 Example URL for the current identity:
 
-`https://github.com/rururunu/AnyaAndroid/releases/download/v0.3.4/Anya-v0.3.4.apk`
+`https://github.com/rururunu/AnyaAndroid/releases/download/v0.3.6/Anya-v0.3.6.apk`
 
 **Related:** [Architecture](./ARCHITECTURE.md) · [Changelog](../CHANGELOG.md) · [Docs index](./README.md)

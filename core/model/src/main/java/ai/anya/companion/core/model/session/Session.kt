@@ -1,7 +1,13 @@
 package ai.anya.companion.core.model.session
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonObject
 
 @Serializable
@@ -307,20 +313,24 @@ public enum class MessageStatus {
     Cancelled,
 }
 
-/** Chat interaction mode. Wire values match Anya Desktop's `ChatMode` (camelCase). */
-@Serializable
+/** Agent works in the workspace. Image generates a picture for every message. */
+@Serializable(with = ChatModeSerializer::class)
 public enum class ChatMode {
-    @SerialName("ask")
-    Ask,
-
-    @SerialName("agent")
     Agent,
-
-    @SerialName("plan")
-    Plan,
-
-    @SerialName("image")
     Image,
+}
+
+/** Reads desktop chat modes. Anything other than image, including retired ask and plan, is Agent. */
+public object ChatModeSerializer : KSerializer<ChatMode> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("ChatMode", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: ChatMode) {
+        encoder.encodeString(value.wireValue())
+    }
+
+    override fun deserialize(decoder: Decoder): ChatMode =
+        if (decoder.decodeString() == "image") ChatMode.Image else ChatMode.Agent
 }
 
 /** How tool calls are approved. Wire values match Anya Desktop's `ToolApprovalMode`. */
@@ -337,9 +347,7 @@ public enum class ToolApprovalMode {
 }
 
 public fun ChatMode.wireValue(): String = when (this) {
-    ChatMode.Ask -> "ask"
     ChatMode.Agent -> "agent"
-    ChatMode.Plan -> "plan"
     ChatMode.Image -> "image"
 }
 

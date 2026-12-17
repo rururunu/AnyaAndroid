@@ -61,7 +61,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.automirrored.rounded.Assignment
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
@@ -1028,6 +1027,7 @@ public fun ChatScreen(
                         }
                     },
                     onStop = onStop,
+                    onRemoveImageTag = { onChatModeSelect(ChatMode.Agent) },
                     onAttachClick = {
                         onAttachOpen()
                         sheet = ChatSheet.Attach
@@ -1063,14 +1063,12 @@ public fun ChatScreen(
         }
 
         ChatTopBar(
-            chatMode = state.compose.chatMode,
             phase = state.taskPhase,
             approvalMode = state.compose.toolApprovalMode,
             backdrop = backdrop,
             canvas = canvas,
             onHeaderHeight = { headerContentPx = it },
             onBack = onBack,
-            onModeClick = { sheet = ChatSheet.ChatMode },
             onApprovalClick = { sheet = ChatSheet.ApprovalMode },
             onHistoryClick = { sheet = ChatSheet.UserTurns },
             onReviewClick = { showDiffReview = true },
@@ -1091,14 +1089,6 @@ public fun ChatScreen(
     }
 
     when (sheet) {
-        ChatSheet.ChatMode -> ChatModeSheet(
-            current = state.compose.chatMode,
-            onSelect = {
-                onChatModeSelect(it)
-                sheet = ChatSheet.None
-            },
-            onDismiss = { sheet = ChatSheet.None },
-        )
         ChatSheet.ApprovalMode -> ApprovalModeSheet(
             current = state.compose.toolApprovalMode,
             onSelect = {
@@ -1130,6 +1120,10 @@ public fun ChatScreen(
             catalog = attachCatalog,
             localUploads = localUploads,
             imageMode = state.compose.chatMode == ChatMode.Image,
+            onAddImageTag = {
+                onChatModeSelect(ChatMode.Image)
+                sheet = ChatSheet.None
+            },
             onRefresh = onAttachOpen,
             onInsert = {
                 onAttachInsert(it)
@@ -1317,7 +1311,6 @@ public fun ChatScreen(
 
 private enum class ChatSheet {
     None,
-    ChatMode,
     ApprovalMode,
     Model,
     Context,
@@ -1372,14 +1365,12 @@ private fun composerGlassTint(): Color = if (LocalDarkTheme.current) {
 
 @Composable
 private fun ChatTopBar(
-    chatMode: ChatMode,
     phase: PhoneTaskActivity?,
     approvalMode: ToolApprovalMode,
     backdrop: Backdrop,
     canvas: Color,
     onHeaderHeight: (Int) -> Unit,
     onBack: () -> Unit,
-    onModeClick: () -> Unit,
     onApprovalClick: () -> Unit,
     onHistoryClick: () -> Unit,
     onReviewClick: () -> Unit = {},
@@ -1425,7 +1416,6 @@ private fun ChatTopBar(
                     onBack()
                 },
             )
-            ChatModeChip(backdrop = backdrop, chatMode = chatMode, onClick = onModeClick)
             Spacer(modifier = Modifier.weight(1f))
             ApprovalModeChip(backdrop = backdrop, approvalMode = approvalMode, onClick = onApprovalClick)
             AnyaGlassIconChip(
@@ -1473,21 +1463,6 @@ private fun ChatTopBar(
 }
 
 @Composable
-private fun ChatModeChip(backdrop: Backdrop, chatMode: ChatMode, onClick: () -> Unit) {
-    val haptic = rememberAnyaHaptics()
-    AnyaGlassIconChip(
-        backdrop = backdrop,
-        icon = chatMode.icon(),
-        contentDescription = chatMode.chineseLabel(),
-        height = 40.dp,
-        onClick = {
-            haptic.linearTick()
-            onClick()
-        },
-    )
-}
-
-@Composable
 private fun ApprovalModeChip(backdrop: Backdrop, approvalMode: ToolApprovalMode, onClick: () -> Unit) {
     val haptic = rememberAnyaHaptics()
     AnyaGlassIconChip(
@@ -1510,20 +1485,6 @@ private fun ModeGlyph(icon: ImageVector) {
         modifier = Modifier.size(18.dp),
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-}
-
-private fun ChatMode.chineseLabel(): String = when (this) {
-    ChatMode.Ask -> "询问"
-    ChatMode.Agent -> "Agent"
-    ChatMode.Plan -> "计划"
-    ChatMode.Image -> "生图"
-}
-
-private fun ChatMode.icon(): ImageVector = when (this) {
-    ChatMode.Ask -> AnyaIcons.ChatCircleOutline
-    ChatMode.Agent -> AnyaIcons.StarFour
-    ChatMode.Plan -> Icons.AutoMirrored.Rounded.Assignment
-    ChatMode.Image -> Icons.Rounded.Brush
 }
 
 @Composable
@@ -1554,7 +1515,7 @@ private fun EmptyConversationHero(
         Text(
             text = when (chatMode) {
                 ChatMode.Image -> "生图模式：每条消息都会出图"
-                else -> "消息会同步到桌面端工作台"
+                ChatMode.Agent -> "消息会同步到桌面端工作台"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
@@ -1678,41 +1639,6 @@ private fun UserTurnsSheet(
             }
             if (hasMore) TextButton(onClick = onLoadOlder, enabled = !loading) {
                 Text(stringResource(R.string.chat_older_messages))
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChatModeSheet(
-    current: ChatMode,
-    onSelect: (ChatMode) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AnyaBottomSheet(onDismiss = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = AnyaSpace.Lg)
-                .navigationBarsPadding()
-                .padding(bottom = AnyaSpace.Md),
-        ) {
-            AnyaSheetHeader(
-                title = "对话模式",
-                subtitle = "选择本轮对话的工作方式",
-                modifier = Modifier.padding(bottom = AnyaSpace.Md),
-            )
-            val modes = listOf(ChatMode.Ask, ChatMode.Agent, ChatMode.Plan, ChatMode.Image)
-            AnyaSheetCard {
-                modes.forEachIndexed { index, mode ->
-                    SheetOptionRow(
-                        label = mode.chineseLabel(),
-                        selected = mode == current,
-                        leading = { ModeGlyph(icon = mode.icon()) },
-                        showDivider = index < modes.lastIndex,
-                        onClick = { onSelect(mode) },
-                    )
-                }
             }
         }
     }
@@ -2100,6 +2026,7 @@ private fun AttachSheet(
     catalog: AttachCatalogUiState,
     localUploads: List<LocalUploadItem>,
     imageMode: Boolean = false,
+    onAddImageTag: () -> Unit = {},
     onRefresh: () -> Unit,
     onInsert: (String) -> Unit,
     onPickLocalFiles: (List<android.net.Uri>) -> Unit,
@@ -2174,6 +2101,10 @@ private fun AttachSheet(
                 }
             }
             Spacer(modifier = Modifier.height(AnyaSpace.Sm))
+            if (!imageMode) {
+                ImageTagEntry(onClick = onAddImageTag)
+                Spacer(modifier = Modifier.height(AnyaSpace.Sm))
+            }
             AnyaSegmentedControl(
                 options = listOf("本机", "文件", "Skills", "MCP"),
                 selectedIndex = pagerState.currentPage,
@@ -2225,6 +2156,90 @@ private fun AttachSheet(
 }
 
 private enum class AttachTab { Upload, Files, Skills, Mcp }
+
+@Composable
+private fun ImageTagEntry(onClick: () -> Unit) {
+    val haptic = rememberAnyaHaptics()
+    val blue = Color(0xFF3B82F6)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(blue.copy(alpha = 0.12f))
+            .clickable {
+                haptic.buttonPress()
+                onClick()
+            }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Brush,
+            contentDescription = null,
+            tint = blue,
+            modifier = Modifier.size(20.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "生图",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = blue,
+            )
+            Text(
+                text = "每条消息都会生成图片",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComposerImageTag(onRemove: () -> Unit) {
+    val haptic = rememberAnyaHaptics()
+    val blue = Color(0xFF3B82F6)
+    Row(
+        modifier = Modifier
+            .height(24.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(blue.copy(alpha = 0.16f))
+            .padding(start = 8.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Brush,
+            contentDescription = null,
+            tint = blue,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(
+            text = "生图",
+            color = blue,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .clickable {
+                    haptic.linearTick()
+                    onRemove()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "移除生图",
+                tint = blue,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+    }
+}
 
 @Composable
 private fun LocalUploadPage(
@@ -2665,6 +2680,7 @@ private fun MobileComposer(
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
+    onRemoveImageTag: () -> Unit = {},
     onAttachClick: () -> Unit,
     onModelClick: () -> Unit,
     onContextClick: () -> Unit,
@@ -2817,6 +2833,9 @@ private fun MobileComposer(
                     ),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (imageMode) {
+                    ComposerImageTag(onRemove = onRemoveImageTag)
+                }
                 if (chips.isNotEmpty()) {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),

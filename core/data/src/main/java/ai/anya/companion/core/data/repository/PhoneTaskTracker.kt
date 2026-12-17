@@ -37,8 +37,8 @@ internal class PhoneTaskTracker(
 
     @Synchronized
     fun begin(session: String, mode: ChatMode?): Send? = when (mode) {
-        ChatMode.Agent, ChatMode.Plan, ChatMode.Image -> Send(session).also(pending::add)
-        else -> null
+        ChatMode.Agent, ChatMode.Image -> Send(session).also(pending::add)
+        null -> null
     }
 
     @Synchronized
